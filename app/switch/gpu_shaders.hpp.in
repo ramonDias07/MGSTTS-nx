@@ -1,0 +1,3 @@
+#pragma once
+static constexpr char MGS_GPU_DEKO_VERTEX_GLSL[] = R"MGS_VS(@MGS_GPU_DEKO_VERTEX_GLSL@)MGS_VS";
+static constexpr char MGS_GPU_DEKO_FRAGMENT_GLSL[] = R"MGS_FS(@MGS_GPU_DEKO_FRAGMENT_GLSL@)MGS_FS";

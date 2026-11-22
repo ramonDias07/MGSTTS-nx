@@ -1,0 +1,166 @@
+diff --git a/LMNX-Deko3D/CMakeLists.txt b/LMNX-Deko3D/CMakeLists.txt
+index db42c9c..b97eda8 100644
+--- a/LMNX-Deko3D/CMakeLists.txt
++++ b/LMNX-Deko3D/CMakeLists.txt
+@@ -2,26 +2,21 @@ cmake_minimum_required(VERSION 3.25)
+ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+   project(LMNX_Deko3D LANGUAGES C CXX)
+ endif()
+-if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
++if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch" AND NOT MGS_ALLOW_GENERIC_HORIZON)
+   message(FATAL_ERROR "LMNX-Deko3D requires the Nintendo Switch toolchain")
+ endif()
+ add_subdirectory(third_party/uam)
+ find_package(Python3 REQUIRED COMPONENTS Interpreter)
+-file(GLOB_RECURSE _shader_fuentes
+-  "${CMAKE_CURRENT_SOURCE_DIR}/*.c" "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
+-  "${CMAKE_CURRENT_SOURCE_DIR}/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/*.hpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.inc")
+-list(FILTER _shader_fuentes EXCLUDE REGEX "/referencias/")
+-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_shader_fuentes}
+-  "${CMAKE_CURRENT_SOURCE_DIR}/../tools/shader_build_id.py")
+-execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/shader_build_id.py"
+-  OUTPUT_VARIABLE _shader_id OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
++set(_shader_id "mgs-twin-snakes-deko3d-dev")
+ add_library(lmnx_deko3d STATIC
+   third_party/plume/plume_deko3d.cpp
+   third_party/plume/plume_deko3d_commands.cpp
+   src/backend.cpp src/shader_cache.cpp src/native_gfx.cpp)
+ set_target_properties(lmnx_deko3d PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+-target_include_directories(lmnx_deko3d PUBLIC include third_party/plume)
++target_include_directories(lmnx_deko3d PUBLIC include third_party/plume "${DEVKITPRO}/libnx/include")
++target_link_directories(lmnx_deko3d PUBLIC "${DEVKITPRO}/libnx/lib")
+ target_link_libraries(lmnx_deko3d PUBLIC uamlib deko3d nx)
+ target_compile_options(lmnx_deko3d PRIVATE -mcpu=cortex-a57 -ffp-contract=off)
++target_compile_definitions(lmnx_deko3d PRIVATE __SWITCH__)
+ target_compile_definitions(lmnx_deko3d PRIVATE LMNX_SHADER_BUILD_ID="${_shader_id}")
+ add_library(LMNX::Deko3D ALIAS lmnx_deko3d)
+diff --git a/LMNX-Deko3D/include/lmnx/native_gfx.hpp b/LMNX-Deko3D/include/lmnx/native_gfx.hpp
+index a21446a..0611e04 100644
+--- a/LMNX-Deko3D/include/lmnx/native_gfx.hpp
++++ b/LMNX-Deko3D/include/lmnx/native_gfx.hpp
+@@ -80,7 +80,9 @@ class Contexto {
+     struct Impl;
+     std::unique_ptr<Impl> impl;
+ public:
+-    Contexto();
++    // `usarVentana=false` keeps Deko3D off-screen and leaves NWindow available
++    // to the libnx framebuffer presenter used by the Twin Snakes adapter.
++    explicit Contexto(bool usarVentana = true);
+     ~Contexto();
+     Contexto(const Contexto&) = delete;
+     Contexto& operator=(const Contexto&) = delete;
+diff --git a/LMNX-Deko3D/src/native_gfx.cpp b/LMNX-Deko3D/src/native_gfx.cpp
+index a30c4cf..ee3e421 100644
+--- a/LMNX-Deko3D/src/native_gfx.cpp
++++ b/LMNX-Deko3D/src/native_gfx.cpp
+@@ -274,19 +274,21 @@ struct Contexto::Impl {
+     ViDisplay pantalla{};
+     Event vblank{};
+     bool tienePantalla = false, tieneVblank = false;
+-    Impl() {
++    explicit Impl(bool usarVentana) {
+         exigir(bool(dispositivo), "Could not create the deko3d device");
+         cola = dispositivo->createCommandQueue(RenderCommandListType::DIRECT);
+         exigir(bool(cola), "Could not create the native queue");
+-        // The swapchain takes the window's size (plume Deko3DSwapChain::resize): 1920x1080 when started docked.
+-        if (lmnx_pantalla_tam) {
+-            int w = 0, h = 0;
+-            lmnx_pantalla_tam(&w, &h);
+-            if (w > 0 && h > 0) nwindowSetDimensions(nwindowGetDefault(), u32(w), u32(h));
++        if (usarVentana) {
++            // The swapchain takes the window's size (plume Deko3DSwapChain::resize): 1920x1080 when started docked.
++            if (lmnx_pantalla_tam) {
++                int w = 0, h = 0;
++                lmnx_pantalla_tam(&w, &h);
++                if (w > 0 && h > 0) nwindowSetDimensions(nwindowGetDefault(), u32(w), u32(h));
++            }
++            ventana = cola->createSwapChain({nwindowGetDefault(), RenderFormat::R8G8B8A8_UNORM, 2});
++            exigir(ventana && !ventana->isEmpty(), "Could not create the native swapchain");
++            ventana->setVsyncEnabled(true);
+         }
+-        ventana = cola->createSwapChain({nwindowGetDefault(), RenderFormat::R8G8B8A8_UNORM, 2});
+-        exigir(ventana && !ventana->isEmpty(), "Could not create the native swapchain");
+-        ventana->setVsyncEnabled(true);
+         cmd = cola->createCommandList(); valla = dispositivo->createCommandFence();
+         for (auto& r : ranuras) { r.cmd = cola->createCommandList(); r.valla = dispositivo->createCommandFence(); exigir(r.cmd && r.valla, "Could not create a submission slot"); }
+         // CPU-cached memory: leerMarcas invalidates before reading and flushes after zeroing.
+@@ -298,9 +300,11 @@ struct Contexto::Impl {
+         g_sondear = [this](uint64_t s) { return sondear(s); };
+         g_esperarHasta = [this](uint64_t s) { esperarHasta(s); };
+         exigir(cmd && valla, "Could not create the encoder or its fence");
+-        // NWindow already owns VI initialization; this reference has its own lifetime.
+-        tienePantalla = R_SUCCEEDED(viOpenDefaultDisplay(&pantalla));
+-        if (tienePantalla) tieneVblank = R_SUCCEEDED(viGetDisplayVsyncEvent(&pantalla, &vblank));
++        if (usarVentana) {
++            // NWindow already owns VI initialization; this reference has its own lifetime.
++            tienePantalla = R_SUCCEEDED(viOpenDefaultDisplay(&pantalla));
++            if (tienePantalla) tieneVblank = R_SUCCEEDED(viGetDisplayVsyncEvent(&pantalla, &vblank));
++        }
+         trabajador = std::thread([this] {
+             svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3b);
+             for (;;) {
+@@ -329,12 +333,12 @@ struct Contexto::Impl {
+         cola->waitForCommandFence(valla.get());
+     }
+ };
+-Contexto::Contexto() : impl(std::make_unique<Impl>()) {}
++Contexto::Contexto(bool usarVentana) : impl(std::make_unique<Impl>(usarVentana)) {}
+ Contexto::~Contexto() = default;
+ std::shared_ptr<RenderDevice> Contexto::dispositivo() const { return impl->dispositivo; }
+-void Contexto::configurarVsync(bool activo) { impl->ventana->setVsyncEnabled(activo); }
+-uint32_t Contexto::ancho() const { return impl->ventana->getWidth(); }
+-uint32_t Contexto::alto() const { return impl->ventana->getHeight(); }
++void Contexto::configurarVsync(bool activo) { exigir(bool(impl->ventana), "No window in off-screen mode"); impl->ventana->setVsyncEnabled(activo); }
++uint32_t Contexto::ancho() const { return impl->ventana ? impl->ventana->getWidth() : 0; }
++uint32_t Contexto::alto() const { return impl->ventana ? impl->ventana->getHeight() : 0; }
+ void Contexto::esperarVblank() {
+     exigir(impl->tieneVblank, "Could not obtain the VI vblank event");
+     exigir(R_SUCCEEDED(eventWait(&impl->vblank, 1000000000ull)), "vblank wait failed or timed out");
+@@ -544,6 +548,7 @@ void Contexto::ejecutar(const Paquete& paquete) {
+     }
+     uint32_t imagen = 0;
+     if (paquete.presentar) {
++        exigir(bool(i.ventana), "Presentation requested in off-screen mode");
+         const auto& t = paquete.presentar;
+         region(t, 0, 0, t->descripcion.width, t->descripcion.height);
+         exigir(t->descripcion.format == RenderFormat::R8G8B8A8_UNORM, "Presentation requires RGBA8");
+diff --git a/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp b/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp
+index df1dbcf..4f124f7 100644
+--- a/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp
++++ b/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp
+@@ -995,7 +995,7 @@ namespace plume {
+         static uint64_t acumulados=0, pico=0;acumulados+=m.size;pico=std::max(pico,bytesVivos);
+         g_deko3dStats.bloquesVivosBytes=bytesVivos;g_deko3dStats.bloquesPicoBytes=pico;g_deko3dStats.bloquesAcumuladosBytes=acumulados;
+         // Cumulative counters track all traffic; live counters subtract destroyed resources.
+-        if(m.size >= (1u<<20))logf("[memoria] %s: bloque %u KiB; vivos %llu KiB, pico %llu KiB, acumulados %llu KiB",what,m.size>>10,(unsigned long long)(bytesVivos>>10),(unsigned long long)(pico>>10),(unsigned long long)(acumulados>>10));
++        static unsigned memLogs=0;if(m.size >= (1u<<20) && memLogs++<8)logf("[memoria] %s: bloque %u KiB; vivos %llu KiB, pico %llu KiB, acumulados %llu KiB",what,m.size>>10,(unsigned long long)(bytesVivos>>10),(unsigned long long)(pico>>10),(unsigned long long)(acumulados>>10));
+         return block;
+     }
+ 
+@@ -1114,7 +1114,7 @@ namespace plume {
+                 c.size = chunkSize;
+                 c.freeList.push_back({0, chunkSize});
+                 chunks.push_back(std::move(c));
+-                logf("[memoria] pool flags=%x: tramo %zu, %u KiB",flags,chunks.size(),chunkSize>>10);
++                {static unsigned poolLogs=0;if(poolLogs++<8)logf("[memoria] pool flags=%x: tramo %zu, %u KiB",flags,chunks.size(),chunkSize>>10);}
+             }
+         }
+         return false;
+diff --git a/LMNX-Deko3D/third_party/uam/mesa-imported/codegen/nv50_ir_target_nvc0.cpp b/LMNX-Deko3D/third_party/uam/mesa-imported/codegen/nv50_ir_target_nvc0.cpp
+index 55a3a28..583d3a2 100644
+--- a/LMNX-Deko3D/third_party/uam/mesa-imported/codegen/nv50_ir_target_nvc0.cpp
++++ b/LMNX-Deko3D/third_party/uam/mesa-imported/codegen/nv50_ir_target_nvc0.cpp
+@@ -23,8 +23,11 @@
+ 
+ #include "codegen/nv50_ir_target_nvc0.h"
+ 
+-// banjo-nx (2026-10-19): the per-thread GPR cap of the compile in progress (0: none).
+-static thread_local int g_banjoGprCap = 0;
++// banjo-nx (2026-10-19): the GPR cap of the compile in progress (0: none).
++// The Horizon pthread_create path in libsysbase does not initialize TPIDR_EL0
++// for ELF TLS, so thread_local faults in this compiler worker. UAM is explicitly
++// non-reentrant and Plume serializes it on one worker; a static is sufficient.
++static int g_banjoGprCap = 0;
+ extern "C" int nv50_ir_banjo_gpr_cap() { return g_banjoGprCap; }
+ extern "C" void nv50_ir_set_banjo_gpr_cap(int cap) { g_banjoGprCap = cap; }
+ 

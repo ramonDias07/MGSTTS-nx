@@ -1,0 +1,2070 @@
+diff --git a/config/sdk-guarded-intrachunk.txt b/config/sdk-guarded-intrachunk.txt
+new file mode 100644
+index 0000000..460036a
+--- /dev/null
++++ b/config/sdk-guarded-intrachunk.txt
+@@ -0,0 +1,3 @@
++# Patched SDK entries proven to be reached through same-chunk direct calls.
++# Keep this list evidence-driven; broad injection caused a Windows host stack overflow.
++DVDReadAbsAsyncPrio
+diff --git a/game/module/CMakeLists.txt b/game/module/CMakeLists.txt
+index 6b6c91d..37261b0 100644
+--- a/game/module/CMakeLists.txt
++++ b/game/module/CMakeLists.txt
+@@ -62,6 +62,26 @@ message(STATUS "DOL chunks: ${N_DOL}${DOL_NATIVE}   REL chunks: ${N_REL}${REL_NA
+ # the wrong generated.h winning - hence a static library per module.
+ # The native-code index for each LLVM-backend module (module_glue.h).
+ find_package(Python3 REQUIRED COMPONENTS Interpreter)
++
++# Preserve the one same-chunk SDK guard proven necessary by the boot trace.
++# Generated C files are refreshed from the owner's disc, so this idempotent
++# project-local transform must run before compiling the DOL chunks.
++set(MGS_PROJECT_PYTHON "${Python3_EXECUTABLE}")
++set(MGS_PATCH_GUARD_SCRIPT
++    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/inject-patch-guards.py")
++set(MGS_PATCH_GUARD_NAMES
++    "${CMAKE_CURRENT_SOURCE_DIR}/../../config/sdk-guarded-intrachunk.txt")
++add_custom_target(mgs_patch_guards
++  COMMAND "${MGS_PROJECT_PYTHON}" "${MGS_PATCH_GUARD_SCRIPT}"
++          --chunks "${DOL_GENERATED}/chunks"
++          --symbols "${CMAKE_CURRENT_SOURCE_DIR}/../../config/symbols/main.dol.symbols.txt"
++          --implemented "${MGS_PATCH_GUARD_NAMES}"
++  DEPENDS "${MGS_PATCH_GUARD_SCRIPT}"
++          "${MGS_PATCH_GUARD_NAMES}"
++          "${CMAKE_CURRENT_SOURCE_DIR}/../../config/symbols/main.dol.symbols.txt"
++  COMMENT "Applying evidence-driven guards to generated DOL code"
++  VERBATIM)
++
+ foreach(M DOL REL)
+   if(${M}_NATIVE)
+     string(TOLOWER ${M} m)
+@@ -77,6 +97,9 @@ foreach(M DOL REL)
+ endforeach()
+ 
+ add_library(mgs_dol_code STATIC ${DOL_CHUNKS} dol_bridge.c ${DOL_INDEX})
++if(NOT DOL_NATIVE)
++  add_dependencies(mgs_dol_code mgs_patch_guards)
++endif()
+ target_include_directories(mgs_dol_code PRIVATE
+   "${DOL_GENERATED}/.." "${GXRUNTIME_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
+ target_compile_definitions(mgs_dol_code PRIVATE DOLRECOMP_ENABLE_REPLACEMENTS=1
+@@ -147,6 +170,8 @@ set_target_properties(mgs_dispatch PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ # DOL.
+ set(MODULE_TEMPLATE "${GXRUNTIME_DIR}/../module-template" CACHE PATH "upstream module-template")
+ set(CHASSIS_ABI_DIR "${GXRUNTIME_DIR}/../Source/Core/Core/PowerPC/StaticRecomp" CACHE PATH "")
++set(MODERNGEKKO_ABI_DIR "${GXRUNTIME_DIR}/../../ModernGekko-edd460ad/include" CACHE PATH
++    "ModernGekko module ABI headers shared by the host and Switch builds")
+ set(DOL_FILE "" CACHE FILEPATH "main.dol, for chunk hashes")
+ set(REL_FILE "" CACHE FILEPATH "mgso_pal.rel, for chunk hashes")
+ 
+@@ -178,7 +203,7 @@ add_library(mgs_module SHARED
+   "${GXRUNTIME_DIR}/src/core/cpu_interpreter_integer.c")
+ add_dependencies(mgs_module mgs_tables)
+ target_include_directories(mgs_module PRIVATE
+-  "${GXRUNTIME_DIR}/../../../include"    # moderngekko/module_abi.h
++  "${MODERNGEKKO_ABI_DIR}"            # moderngekko/module_abi.h
+   "${CMAKE_CURRENT_BINARY_DIR}"      # module_tables.inc, ours not upstream's
+   "${DOL_GENERATED}"                 # module_export.c includes generated.h
+   "${GXRUNTIME_DIR}/include" "${CHASSIS_ABI_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
+diff --git a/host/ax_dsp.c b/host/ax_dsp.c
+index 7a73882..88483d5 100644
+--- a/host/ax_dsp.c
++++ b/host/ax_dsp.c
+@@ -496,31 +496,42 @@ static void* ax_thread_main(void* arg)
+      * which is the whole point of this thread - it is paced by a clock
+      * that runs at 32 kHz whether or not anything is listening. */
+     const int have_dev = mgs_audio_have_device();
+-    uint64_t t0;
++    uint64_t t0, mixed = 0ull, base = 0ull, report_at;
++    int base_set = 0;
+     /* Sound must not starve because something else is busy. See
+      * mgs_raise_thread_priority in host/main.c. */
+     {
+         void mgs_raise_thread_priority(const char* who, int critical);
++        /* Audio is paced and bounded; a time-critical mixer otherwise starves
++         * the single guest thread when the hardware sink stops consuming. */
++#if defined(__SWITCH__)
++        void mgs_nx_pin_this_thread(int core, int prio);
++        mgs_nx_pin_this_thread(0, 0x2A);   /* core 0, above the presenter */
++        mgs_raise_thread_priority("mixer", 0);
++#else
+         mgs_raise_thread_priority("mixer", 1);
++#endif
+     }
+     t0 = ax_now_ns();
++    report_at = t0 + 5000000000ull;
+     uint64_t produced = 0ull;      /* output samples, no-device path only */
+     (void)arg;
+     while (!s_ax_stop) {
+         int behind;
+-        if (have_dev) {
+-            behind = mgs_audio_queued() < target;
+-        } else {
+-            /* How many samples a 32 kHz card would have consumed by now,
+-             * plus the same slack the real path keeps ahead. */
++        /* The device queue is the pacing signal, but some backends report a
++         * frozen played-sample count. Without a second clock that made this
++         * loop mix and discard hundreds of millions of frames per minute,
++         * saturating a core and starving both video and controls. Keep the
++         * same 32 kHz wall-clock ceiling with or without a device, then let
++         * the device queue pause us once the target buffer is full. */
++        {
+             uint64_t due = (uint64_t)((double)(ax_now_ns() - t0) *
+                                       (double)AX_MIX_RATE / 1e9);
+             behind = produced < due + target;
++            if (have_dev && mgs_audio_queued() >= target) behind = 0;
+         }
+         if (behind) {
+             uint64_t mgs_interrupt_aid_raised(void);
+-            static uint64_t mixed, base;
+-            static int base_set;
+             uint64_t aid = mgs_interrupt_aid_raised();
+             int gate = 0;
+             static int ungated = -1;
+@@ -548,6 +559,21 @@ static void* ax_thread_main(void* arg)
+             ts.tv_sec = 0; ts.tv_nsec = 1000000L;   /* 1 ms */
+             nanosleep(&ts, NULL);
+         }
++        {
++            uint64_t now = ax_now_ns();
++            if (now >= report_at) {
++                uint64_t pushed = 0, dropped = 0, underruns = 0;
++                mgs_audio_stats(&pushed, &dropped, &underruns);
++                fprintf(stderr,
++                        "[audio] mixer 5s frames=%llu gated=%llu pushed=%llu queued=%u dropped=%llu underruns=%llu\n",
++                        (unsigned long long)mixed,
++                        (unsigned long long)s_mix_gated,
++                        (unsigned long long)pushed, mgs_audio_queued(),
++                        (unsigned long long)dropped,
++                        (unsigned long long)underruns);
++                report_at = now + 5000000000ull;
++            }
++        }
+     }
+     return NULL;
+ }
+diff --git a/host/display.c b/host/display.c
+index 80f82f1..fd514c4 100644
+--- a/host/display.c
++++ b/host/display.c
+@@ -23,6 +23,7 @@
+ #include "platform/mmio.h"
+ #include "platform/sdl_video.h"
+ 
++#include "mgs_prof.h"
+ #include <time.h>
+ 
+ #include "gfx/gpu.h"
+@@ -33,7 +34,11 @@ void mgs_module_snapshot_copy(void);
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#ifdef __SWITCH__
++#include "sdl_compat_nx.h"
++#else
+ #include <SDL3/SDL.h>
++#endif
+ 
+ /* BP register 0x52, the copy command. */
+ #define COPY_CLEAR      (1u << 11)
+@@ -307,10 +312,26 @@ static uint64_t s_marks_dropped;
+ static void gx_marks_run(uint64_t tail)
+ {
+     uint64_t t = s_marks_tail;
++#ifdef __SWITCH__
++    static unsigned mark_trace;
++#endif
+     while (t != __atomic_load_n(&s_marks_head, __ATOMIC_ACQUIRE) &&
+            s_marks[t % GX_MARKS].pos <= tail) {
++#ifdef __SWITCH__
++        if (mark_trace < 16u)
++            fprintf(stderr, "[gx-mark] begin #%u pos=%llu tail=%llu vi=%08X\n",
++                    mark_trace + 1u,
++                    (unsigned long long)s_marks[t % GX_MARKS].pos,
++                    (unsigned long long)tail, s_marks[t % GX_MARKS].vi);
++#endif
+         if (s_on_retrace) s_on_retrace(s_marks[t % GX_MARKS].vi);
+         __atomic_store_n(&s_marks_tail, ++t, __ATOMIC_RELEASE);
++#ifdef __SWITCH__
++        if (mark_trace < 16u) {
++            fprintf(stderr, "[gx-mark] end #%u\n", mark_trace + 1u);
++            ++mark_trace;
++        }
++#endif
+     }
+ }
+ 
+@@ -368,11 +389,27 @@ static int SDLCALL gx_thread_main(void* unused)
+         {
+             uint32_t off = (uint32_t)(tail & GX_RING_MASK);
+             uint64_t n = pub - tail;
++#ifdef __SWITCH__
++            static unsigned chunk_trace;
++#endif
+             if (n > (uint64_t)(GX_RING_SIZE - off)) n = GX_RING_SIZE - off;
+             if (n > 65536u) n = 65536u;
+             n = gx_marks_limit(tail, n);
++#ifdef __SWITCH__
++            if (chunk_trace < 16u)
++                fprintf(stderr, "[gx-chunk] begin #%u tail=%llu n=%llu pub=%llu\n",
++                        chunk_trace + 1u, (unsigned long long)tail,
++                        (unsigned long long)n, (unsigned long long)pub);
++#endif
+             mgs_gx_write_bytes(&s_gx, s_ring + off, (unsigned)n);
+             __atomic_store_n(&s_ring_tail, tail + n, __ATOMIC_RELEASE);
++#ifdef __SWITCH__
++            if (chunk_trace < 16u) {
++                fprintf(stderr, "[gx-chunk] end #%u tail=%llu\n",
++                        chunk_trace + 1u, (unsigned long long)(tail + n));
++                ++chunk_trace;
++            }
++#endif
+         }
+     }
+     return 0;
+@@ -393,13 +430,28 @@ static void gx_publish(void)
+ 
+ static int gx_async_start(void)
+ {
++    SDL_PropertiesID props;
+     s_ring = (uint8_t*)malloc(GX_RING_SIZE);
+     s_gx_mutex = SDL_CreateMutex();
+     s_gx_cond = SDL_CreateCondition();
+     if (!s_ring || !s_gx_mutex || !s_gx_cond) return 0;
+-    s_gx_thread = SDL_CreateThread(gx_thread_main, "twin-sn:render", NULL);
++    /* The parser can enter Deko3D shader and texture paths. SDL's default
++     * Horizon stack is too small for those nested calls; the worker vanished
++     * after its first command without advancing the published FIFO. Match the
++     * explicit large stack used by the guest thread, with a smaller 1 MiB
++     * allocation for this dedicated parser. */
++    props = SDL_CreateProperties();
++    if (!props) return 0;
++    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER,
++                           (void*)gx_thread_main);
++    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING,
++                          "twin-sn:render");
++    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER,
++                          1024ll * 1024ll);
++    s_gx_thread = SDL_CreateThreadWithProperties(props);
++    SDL_DestroyProperties(props);
+     if (!s_gx_thread) return 0;
+-    fprintf(stderr, "[gx] parsing and drawing on a render thread "
++    fprintf(stderr, "[gx] parsing and drawing on a render thread (1 MiB stack) "
+                     "(MGS_GX_SYNC=1 for the game's own thread)\n");
+     return 1;
+ }
+@@ -411,7 +463,7 @@ static void gx_push(uint32_t value, unsigned size)
+            __atomic_load_n(&s_ring_tail, __ATOMIC_ACQUIRE) > GX_RING_SIZE) {
+         gx_publish();
+         ++s_ring_full_waits;
+-        cpu_relax();
++        { PROF_BEGIN(tw); cpu_relax(); PROF_END(tw, MGS_PROF_WAIT); }
+     }
+     for (i = 0; i < size; ++i)
+         s_ring[(s_ring_head + i) & GX_RING_MASK] =
+@@ -425,6 +477,15 @@ static void gx_push(uint32_t value, unsigned size)
+ void mgs_display_gx_flush(void);
+ void mgs_display_gx_flush(void) { gx_publish(); }
+ 
++/* Safe snapshots for the presenter-side crash/stall report. */
++void mgs_display_gx_queue_state(uint64_t* published, uint64_t* consumed)
++{
++    if (published)
++        *published = __atomic_load_n(&s_ring_published, __ATOMIC_ACQUIRE);
++    if (consumed)
++        *consumed = __atomic_load_n(&s_ring_tail, __ATOMIC_ACQUIRE);
++}
++
+ /* Wait until the render thread has parsed everything written so far. */
+ void mgs_display_gx_drain(void);
+ void mgs_display_gx_drain(void)
+@@ -456,6 +517,15 @@ int mgs_display_gx_retrace(uint32_t vi, void (*on_retrace)(uint32_t vi))
+     s_marks[h % GX_MARKS].pos = s_ring_head;
+     s_marks[h % GX_MARKS].vi = vi;
+     __atomic_store_n(&s_marks_head, h + 1u, __ATOMIC_SEQ_CST);
++    if (((h + 1u) % 250u) == 0u) {
++        uint64_t tail = __atomic_load_n(&s_ring_tail, __ATOMIC_ACQUIRE);
++        fprintf(stderr,
++                "[gx] queue retraces=%llu pending-bytes=%llu full-waits=%llu retraces-dropped=%llu\n",
++                (unsigned long long)(h + 1u),
++                (unsigned long long)(s_ring_head - tail),
++                (unsigned long long)s_ring_full_waits,
++                (unsigned long long)s_marks_dropped);
++    }
+     if (__atomic_load_n(&s_ring_waiting, __ATOMIC_SEQ_CST)) {
+         SDL_LockMutex(s_gx_mutex);
+         SDL_SignalCondition(s_gx_cond);
+@@ -488,9 +558,26 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
+ {
+     MgsMmio* mmio = mgs_host_mmio();
+     unsigned i;
++    static unsigned fifo_watch_count;
+ 
+     (void)user;
+ 
++    /* Keep a bounded trace of the first real FIFO writes on Switch. This
++     * distinguishes CPU writes that are redirected to a display-list buffer
++     * from commands that reach the GX parser / worker. */
++#ifdef __SWITCH__
++    if (fifo_watch_count < 32u) {
++        fprintf(stderr,
++                "[gx-fifo] #%u size=%u value=%08X recording=%d "
++                "cpu=%08X..%08X wp=%08X gp=%08X async=%d worker=%d\n",
++                fifo_watch_count, size, value, mgs_mmio_recording(mmio),
++                mgs_mmio_cpu_fifo_base(mmio), mgs_mmio_cpu_fifo_end(mmio),
++                mgs_mmio_cpu_fifo_wrptr(mmio), mgs_mmio_gp_fifo_base(mmio),
++                s_gx_async, s_gx_thread != NULL);
++        ++fifo_watch_count;
++    }
++#endif
++
+     /* RECORDING A DISPLAY LIST IS NOT DRAWING.
+      *
+      * `GXBeginDisplayList` points the CPU-side FIFO at a buffer in main
+@@ -548,7 +635,20 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
+      * one mechanism found for that - the mixer outrunning the game - is now
+      * bounded in host/ax_dsp.c, and eight runs since have not reproduced
+      * it. MGS_GX_SYNC=1 parses on the game's thread, as before. */
+-    if (s_gx_async < 0) s_gx_async = getenv("MGS_GX_SYNC") == NULL;
++    if (s_gx_async < 0) {
++#ifdef __SWITCH__
++        /* The threaded FIFO path stalled before its first draw on both
++         * Horizon and Eden: the guest stayed in SelectThread while the worker
++         * consumed only a few initial register writes. Restore the inline
++         * path that previously advanced through hundreds of frames on Switch
++         * until the queue/worker hand-off is repaired.
++         * This is a progress diagnostic, not a final performance choice. */
++        s_gx_async = 0;
++        fprintf(stderr, "[gx] Switch: inline GX (threaded FIFO disabled after startup stall)\n");
++#else
++        s_gx_async = getenv("MGS_GX_SYNC") == NULL;
++#endif
++    }
+     if (s_gx_async && !s_gx_thread && !s_ring_stop) {
+         if (!gx_async_start()) {
+             fprintf(stderr, "[gx] no render thread (%s); parsing inline\n",
+@@ -557,7 +657,11 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
+         }
+     }
+     if (s_gx_thread) { gx_push(value, size); return; }
+-    mgs_gx_write(&s_gx, value, size);
++    {   static int depth;   /* guest thread only; copies may re-enter */
++        if (depth++ == 0) { PROF_BEGIN(t0); mgs_gx_write(&s_gx, value, size); PROF_END(t0, MGS_PROF_GX); }
++        else mgs_gx_write(&s_gx, value, size);
++        --depth;
++    }
+ }
+ 
+ /* HOW MANY MOVIE FRAMES HAVE BEEN DECODED.
+@@ -1355,7 +1459,10 @@ void mgs_display_service(MgsMmio* mmio, GuestMemory* mem, unsigned height)
+     (void)mem;
+     (void)height;
+ 
+-    while (mgs_gx_take_copy(&s_gx, &cmd)) run_copy(cmd);
++    {   PROF_BEGIN(t0);
++        while (mgs_gx_take_copy(&s_gx, &cmd)) run_copy(cmd);
++        PROF_END(t0, MGS_PROF_GX);
++    }
+ }
+ 
+ /* Write the last presented frame out as a portable pixmap.
+@@ -1458,6 +1565,12 @@ int mgs_display_take_draw_done(void)
+     return mgs_gx_take_draw_done(&s_gx);
+ }
+ 
++uint64_t mgs_display_draw_done_count(void);
++uint64_t mgs_display_draw_done_count(void)
++{
++    return __atomic_load_n(&s_gx.draw_done_tokens, __ATOMIC_ACQUIRE);
++}
++
+ void mgs_display_put_draw_done(void);
+ void mgs_display_put_draw_done(void)
+ {
+diff --git a/host/dynlib.h b/host/dynlib.h
+index 3802a5e..2a3077c 100644
+--- a/host/dynlib.h
++++ b/host/dynlib.h
+@@ -3,7 +3,16 @@
+ #ifndef MGS_DYNLIB_H
+ #define MGS_DYNLIB_H
+ 
+-#ifdef _WIN32
++#if defined(__SWITCH__)
++void* mgs_nx_module_open(const char* path);
++void* mgs_nx_module_symbol(void* handle, const char* name);
++void mgs_nx_module_close(void* handle);
++const char* mgs_nx_module_error(void);
++#define mgs_dlopen mgs_nx_module_open
++#define mgs_dlsym mgs_nx_module_symbol
++#define mgs_dlclose mgs_nx_module_close
++#define mgs_dlerror mgs_nx_module_error
++#elif defined(_WIN32)
+ #include <windows.h>
+ #include <stdio.h>
+ static inline void* mgs_dlopen(const char* path)
+diff --git a/host/main.c b/host/main.c
+index 1986ad3..8aeb8e5 100644
+--- a/host/main.c
++++ b/host/main.c
+@@ -6,6 +6,9 @@
+  * still being proven.
+  */
+ #include <time.h>
++#include <errno.h>
++#include <sys/stat.h>
++#include "mgs_prof.h"
+ #include "memory/guest.h"
+ #include "dvd/disc.h"
+ #include "dvd/disc_locate.h"
+@@ -28,7 +31,11 @@
+ #include <dirent.h>
+ #include <unistd.h>
+ 
++#ifdef __SWITCH__
++#include "sdl_compat_nx.h"
++#else
+ #include <SDL3/SDL.h>
++#endif
+ #ifdef _WIN32
+ #include <windows.h>
+ #endif
+@@ -48,6 +55,154 @@ void mgs_card_service(const MgsModule* mod, void* cpu);
+ /* The engine's own globals, once OSLink has told us where they are. */
+ static uint32_t s_engine_bss;
+ 
++/* Keep the complete startup/runtime diagnostics on the SD card. Homebrew
++ * Menu does not preserve stderr after the process exits, which otherwise
++ * leaves Atmosphere's crash report without the renderer/DISC context. */
++#ifdef __SWITCH__
++#include <switch.h>
++#include <sys/iosupport.h>
++/* Log path: stdout/stderr go to a devoptab that only copies bytes into an
++ * in-memory ring under a Mutex (never blocks on I/O). A low-priority thread
++ * drains the ring to the SD file about once a second. The log FILE itself is
++ * opened on sdmc, so writing it does not recurse into the ring. */
++#define MGS_LOG_RING (256u * 1024u)
++static FILE*  s_mgs_log_file;
++static char   s_ring[MGS_LOG_RING];
++static uint64_t s_ring_head, s_ring_tail;   /* absolute byte counters */
++static uint64_t s_ring_dropped;
++static Mutex  s_ring_lock;
++static Mutex  s_file_lock;
++static CondVar s_log_cv;
++static Mutex  s_log_cv_lock;
++static char   s_drain_buf[MGS_LOG_RING + 64];
++static volatile int s_log_stop;
++static Thread s_log_thread;
++static int    s_log_thread_on;
++
++static ssize_t mgs_log_write_r(struct _reent* r, void* fd, const char* p, size_t n)
++{
++    size_t i;
++    (void)r; (void)fd;
++    mutexLock(&s_ring_lock);
++    if (n > MGS_LOG_RING) {              /* keep only the newest ring-full */
++        s_ring_dropped += n - MGS_LOG_RING;
++        p += n - MGS_LOG_RING;
++        s_ring_tail = s_ring_head;       /* everything pending is older */
++        s_ring_dropped += 0;
++        n = MGS_LOG_RING;
++    }
++    if (s_ring_head - s_ring_tail + n > MGS_LOG_RING) {
++        uint64_t drop = s_ring_head - s_ring_tail + n - MGS_LOG_RING;
++        s_ring_tail += drop;
++        s_ring_dropped += drop;
++    }
++    for (i = 0; i < n; ++i)
++        s_ring[(s_ring_head + i) % MGS_LOG_RING] = p[i];
++    s_ring_head += n;
++    mutexUnlock(&s_ring_lock);
++    return (ssize_t)n;
++}
++
++static const devoptab_t s_mgs_log_dev = {
++    .name = "mgslog",
++    .structSize = 0,
++    .write_r = mgs_log_write_r,
++};
++
++void mgs_log_flush_now(void);
++void mgs_log_flush_now(void)
++{
++    size_t len = 0, i;
++    uint64_t dropped, a, b;
++    if (!s_mgs_log_file) return;
++    mutexLock(&s_file_lock);
++    mutexLock(&s_ring_lock);
++    dropped = s_ring_dropped;
++    s_ring_dropped = 0;
++    a = s_ring_tail; b = s_ring_head;
++    for (i = 0; a + i < b; ++i)
++        s_drain_buf[i] = s_ring[(a + i) % MGS_LOG_RING];
++    len = (size_t)(b - a);
++    s_ring_tail = b;
++    mutexUnlock(&s_ring_lock);
++    if (dropped) {
++        char m[64];
++        int k = snprintf(m, sizeof m, "[log] %llu bytes dropped\n",
++                         (unsigned long long)dropped);
++        if (k > 0) fwrite(m, 1, (size_t)k, s_mgs_log_file);
++    }
++    if (len) fwrite(s_drain_buf, 1, len, s_mgs_log_file);
++    if (len || dropped) fflush(s_mgs_log_file);
++    mutexUnlock(&s_file_lock);
++}
++
++static void mgs_log_flusher(void* arg)
++{
++    (void)arg;
++    while (!s_log_stop) {
++        mutexLock(&s_log_cv_lock);
++        condvarWaitTimeout(&s_log_cv, &s_log_cv_lock, 1000000000ull);
++        mutexUnlock(&s_log_cv_lock);
++        mgs_log_flush_now();
++    }
++}
++
++static void mgs_log_atexit(void)
++{
++    fflush(stdout);
++    fflush(stderr);
++    mgs_log_flush_now();
++}
++
++static void mgs_log_init(void)
++{
++    static const char dir[] = "sdmc:/switch/MGSTTS/log";
++#ifndef MGS_LOG_FILE_NAME
++#define MGS_LOG_FILE_NAME "MGSTTS.log"
++#endif
++    static const char path[] = "sdmc:/switch/MGSTTS/log/" MGS_LOG_FILE_NAME;
++    (void)mkdir("sdmc:/switch", 0777);
++    (void)mkdir("sdmc:/switch/MGSTTS", 0777);
++    (void)mkdir(dir, 0777);
++    s_mgs_log_file = fopen(path, "w");
++    if (!s_mgs_log_file) {
++        fprintf(stderr, "[log] cannot open %s (errno=%d); using homebrew stderr\n",
++                path, errno);
++        fflush(stderr);
++        return;
++    }
++    fflush(stdout);
++    fflush(stderr);
++    mutexInit(&s_ring_lock);
++    mutexInit(&s_file_lock);
++    mutexInit(&s_log_cv_lock);
++    condvarInit(&s_log_cv);
++    devoptab_list[STD_OUT] = &s_mgs_log_dev;
++    devoptab_list[STD_ERR] = &s_mgs_log_dev;
++    (void)setvbuf(stdout, NULL, _IOFBF, 4096);
++    (void)setvbuf(stderr, NULL, _IOLBF, 1024);
++    if (R_SUCCEEDED(threadCreate(&s_log_thread, mgs_log_flusher, NULL, NULL,
++                                 0x10000, 0x3B, 0)) &&
++        R_SUCCEEDED(threadStart(&s_log_thread)))
++        s_log_thread_on = 1;
++    atexit(mgs_log_atexit);
++    fprintf(stderr, "\n=== Metal Gear Solid: Twin Snakes / Switch ===\n");
++#ifdef MGS_BUILD_TIMESTAMP
++    fprintf(stderr, "[log] format=3 build=%s\n", MGS_BUILD_TIMESTAMP);
++#else
++    fprintf(stderr, "[log] format=3 build=%s %s\n", __DATE__, __TIME__);
++#endif
++    fprintf(stderr, "[log] stdout/stderr -> memory ring -> %s (flusher thread, ~1 s)\n", path);
++    fprintf(stderr, "[session] logger ready; call mgs_log_flush_now() for crash diagnosis\n");
++    fflush(stderr);
++    mgs_log_flush_now();
++}
++#else
++void mgs_log_flush_now(void);
++void mgs_log_flush_now(void) { }
++static void mgs_log_init(void) { }
++#endif
++
+ /* WHETHER THE ENGINE EVER TRIES TO UNPARK ITSELF.
+  *
+  * A cutscene sets a bit in the scheduler's global mask, which gates most of
+@@ -403,6 +558,20 @@ static int s_quit_requested;
+  * MGS_PRESENT_INLINE=1 puts presentation back on the game's thread. */
+ static int s_present_threaded;
+ static int s_present_pending;
++#ifdef __SWITCH__
++/* The presenter sleeps on this instead of polling every 0.5 ms. */
++static SDL_Mutex* s_frame_mu;
++static SDL_Condition* s_frame_cv;
++static void present_signal(void)
++{
++    if (!s_frame_mu || !s_frame_cv) return;
++    SDL_LockMutex(s_frame_mu);
++    SDL_SignalCondition(s_frame_cv);
++    SDL_UnlockMutex(s_frame_mu);
++}
++#else
++#define present_signal() ((void)0)
++#endif
+ /* WHERE A FRAME IS LOST BETWEEN THE GAME AND THE SCREEN (F372), printed
+  * once a second with MGS_TIME_FRAME=1: frames the game handed over, those
+  * handed over again before the presenter took the last (merged - never
+@@ -442,6 +611,7 @@ static void retrace_drawn(uint32_t vi)
+     note_present_cadence();
+     if (s_display_windowed)
+         __atomic_store_n(&s_present_pending, 1, __ATOMIC_RELEASE);
++    if (s_display_windowed) present_signal();
+ }
+ 
+ static void frame_pump(void)
+@@ -594,6 +764,7 @@ static void frame_pump(void)
+         __atomic_fetch_add(&s_pst_flagged, 1u, __ATOMIC_RELAXED);
+         if (__atomic_exchange_n(&s_present_pending, 1, __ATOMIC_ACQ_REL))
+             __atomic_fetch_add(&s_pst_merged, 1u, __ATOMIC_RELAXED);
++        present_signal();
+         return;
+     }
+     /* The frame cap lives here now, as a question rather than a sleep: a
+@@ -640,7 +811,9 @@ static int SDLCALL guest_thread_main(void* user)
+ {
+     GuestRun* g = (GuestRun*)user;
+     mgs_profile_this_thread();
++#ifndef __SWITCH__
+     mgs_raise_thread_priority("guest", 0);
++#endif
+     g->result = mgs_module_run(g->mod, g->cpu, g->limit);
+     __atomic_store_n(&g->done, 1, __ATOMIC_RELEASE);
+     return 0;
+@@ -662,6 +835,16 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+     SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, "twin-sn:guest");
+     SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER,
+                           64ll * 1024 * 1024);
++#ifdef __SWITCH__
++    /* Guest on core 1, prio 0x2C; presenter (this thread) stays on core 0. */
++    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_CORE_NUMBER, 1);
++    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_PRIORITY_NUMBER, 0x2C);
++    {   void mgs_nx_pin_this_thread(int core, int prio);
++        mgs_nx_pin_this_thread(0, 0x2C);
++        s_frame_mu = SDL_CreateMutex();
++        s_frame_cv = SDL_CreateCondition();
++    }
++#endif
+     t = SDL_CreateThreadWithProperties(props);
+     SDL_DestroyProperties(props);
+     if (!t) {
+@@ -677,6 +860,16 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+     unsigned pst_capped = 0, pst_same = 0, pst_shown = 0;
+     long long pst_t0 = 0, pst_last = 0, pst_worst_gap = 0, pst_worst_call = 0,
+               pst_worst_pump = 0;
++#ifdef __SWITCH__
++    long long guest_watch_t0 = 0;
++    uint64_t mgs_display_draw_done_count(void);
++    void mgs_display_gx_queue_state(uint64_t* published, uint64_t* consumed);
++    uint64_t mgs_interrupt_pe_seen(void);
++    uint64_t mgs_interrupt_pe_sent(void);
++    uint64_t mgs_interrupt_delivered(void);
++    uint64_t mgs_interrupt_refused(void);
++    uint64_t mgs_interrupt_failed(void);
++#endif
+     while (!__atomic_load_n(&g.done, __ATOMIC_ACQUIRE)) {
+         struct timespec lt;
+         long long now, pump_ns;
+@@ -685,6 +878,187 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+         if (pst_last && now - pst_last > pst_worst_gap) pst_worst_gap = now - pst_last;
+         pst_last = now;
+         if (!pst_t0) pst_t0 = now;
++#ifdef __SWITCH__
++        if (!guest_watch_t0) guest_watch_t0 = now;
++        if (now - guest_watch_t0 >= 5000000000ll) {
++            const char* phase = (const char*)mgs_module_phase;
++            uint64_t gx_published = 0u, gx_consumed = 0u;
++            uint32_t active_first = mgs_module_guest_read32(cpu, 0x800000DCu);
++            uint32_t active_last = mgs_module_guest_read32(cpu, 0x800000E0u);
++            uint32_t current = mgs_module_guest_read32(cpu, 0x800000E4u);
++            uint32_t state = 0xFFFFFFFFu;
++            uint32_t first_state = 0xFFFFFFFFu;
++            uint32_t first_suspend = 0xFFFFFFFFu;
++            uint32_t first_priority = 0xFFFFFFFFu;
++            uint32_t first_next = 0u;
++            uint32_t first_prev = 0u;
++            uint32_t first_queue = 0u;
++            uint32_t first_queue_head = 0u;
++            uint32_t first_queue_tail = 0u;
++            uint32_t first_srr0 = 0u;
++            uint32_t first_lr = 0u;
++            uint32_t first_sp = 0u;
++            uint32_t stack_frame0 = 0u;
++            uint32_t stack_ret0 = 0u;
++            uint32_t stack_frame1 = 0u;
++            uint32_t stack_ret1 = 0u;
++            uint32_t stack_frame2 = 0u;
++            uint32_t stack_ret2 = 0u;
++            if (current >= 0x80000000u && current < 0x817FFCE8u)
++                state = mgs_module_guest_read32(cpu, current + 0x2C8u);
++            /* The SDK active-thread queue stores OSThread* directly.
++             * Subtracting +0x2E0 here inspected unrelated memory. The host
++             * thread dumper follows the active-list next link at +0x2FC. */
++            if (active_first >= 0x80000000u && active_first < 0x817FFCE8u &&
++                (active_first & 3u) == 0u) {
++                first_state = mgs_module_guest_read32(cpu, active_first + 0x2C8u);
++                first_suspend = mgs_module_guest_read32(cpu, active_first + 0x2CCu);
++                first_priority = mgs_module_guest_read32(cpu, active_first + 0x2D0u);
++                first_queue = mgs_module_guest_read32(cpu, active_first + 0x2DCu);
++                first_next = mgs_module_guest_read32(cpu, active_first + 0x2FCu);
++                first_prev = mgs_module_guest_read32(cpu, active_first + 0x300u);
++                first_srr0 = mgs_module_guest_read32(cpu, active_first + 408u);
++                first_lr = mgs_module_guest_read32(cpu, active_first + 0x84u);
++                first_sp = mgs_module_guest_read32(cpu, active_first + 4u);
++                if (first_sp >= 0x80000000u && first_sp < 0x81800000u) {
++                    stack_frame0 = mgs_module_guest_read32(cpu, first_sp);
++                    stack_ret0 = mgs_module_guest_read32(cpu, first_sp + 4u);
++                    if (stack_frame0 >= first_sp && stack_frame0 < 0x81800000u) {
++                        stack_frame1 = mgs_module_guest_read32(cpu, stack_frame0);
++                        stack_ret1 = mgs_module_guest_read32(cpu, stack_frame0 + 4u);
++                        if (stack_frame1 >= stack_frame0 && stack_frame1 < 0x81800000u) {
++                            stack_frame2 = mgs_module_guest_read32(cpu, stack_frame1);
++                            stack_ret2 = mgs_module_guest_read32(cpu, stack_frame1 + 4u);
++                        }
++                    }
++                }
++                if (first_queue >= 0x80000000u && first_queue < 0x81800000u &&
++                    (first_queue & 3u) == 0u) {
++                    first_queue_head = mgs_module_guest_read32(cpu, first_queue);
++                    first_queue_tail = mgs_module_guest_read32(cpu, first_queue + 4u);
++                }
++            }
++            mgs_display_gx_queue_state(&gx_published, &gx_consumed);
++            fprintf(stderr,
++                    "[watch] presenter alive guest-phase=%s guest-pc=0x%08X "
++                    "run-queue=0x%08X hint=0x%08X reschedule=0x%08X "
++                    "current-thread=0x%08X state-attr=0x%08X "
++                    "active-first=0x%08X active-last=0x%08X "
++                    "first-state-attr=0x%08X first-suspend=0x%08X "
++                    "first-priority=0x%08X first-queue=0x%08X "
++                    "first-qhead=0x%08X first-qtail=0x%08X "
++                    "first-next=0x%08X first-prev=0x%08X "
++                    "first-srr0=0x%08X first-lr=0x%08X first-sp=0x%08X "
++                    "stack0=0x%08X/0x%08X stack1=0x%08X/0x%08X "
++                    "stack2=0x%08X/0x%08X gx-published=%llu "
++                    "gx-consumed=%llu draw-tokens=%llu "
++                    "pe-seen=%llu pe-sent=%llu irq-delivered=%llu "
++                    "irq-refused=%llu irq-failed=%llu\n",
++                    phase ? phase : "unknown", mgs_module_last_pc,
++                    mgs_module_guest_read32(cpu, 0x8027DC80u),
++                    mgs_module_guest_read32(cpu, 0x8027DC84u),
++                    mgs_module_guest_read32(cpu, 0x8027DC88u), current, state,
++                    active_first, active_last, first_state, first_suspend,
++                    first_priority, first_queue, first_queue_head,
++                    first_queue_tail, first_next, first_prev, first_srr0,
++                    first_lr, first_sp, stack_frame0, stack_ret0,
++                    stack_frame1, stack_ret1, stack_frame2, stack_ret2,
++                    (unsigned long long)gx_published,
++                    (unsigned long long)gx_consumed,
++                    (unsigned long long)mgs_display_draw_done_count(),
++                    (unsigned long long)mgs_interrupt_pe_seen(),
++                    (unsigned long long)mgs_interrupt_pe_sent(),
++                    (unsigned long long)mgs_interrupt_delivered(),
++                    (unsigned long long)mgs_interrupt_refused(),
++                    (unsigned long long)mgs_interrupt_failed());
++            /* A repeated PC in sd_stream_pump means the guest is spinning
++             * with interrupts disabled while searching the streamed-audio
++             * block list. The ordinary watchdog gives the address, but not
++             * the cursor and list state needed to distinguish an invalid
++             * playback position from a broken link. Capture the guest
++             * registers and stack on the first four samples so a Switch log
++             * can identify the exact loop condition without flooding SD. */
++            {
++                unsigned long mgs_dvd_read_count(void);
++                fprintf(stderr, "[watch] disc-reads=%lu\n", mgs_dvd_read_count());
++            }
++            {   /* [prof]: per-window deltas of the coarse time buckets */
++                void mgs_gpu_timing(uint64_t*, uint64_t*, uint64_t*, uint64_t*);
++                void mgs_gpu_batch_stats(uint64_t*, uint64_t*, uint64_t*, uint64_t*);
++                uint64_t mgs_mmio_field_count(const MgsMmio* m);
++                static uint64_t p_t0, p_gx, p_wait, p_pres, p_sub, p_fen, p_nfen,
++                                p_vi, p_draw, p_tri;
++                uint64_t sub, nsub, fen, nfen, tris, fl, up, hit, vi;
++                uint64_t wall, gx, wt, pr, gpu, gxcpu, code;
++                mgs_gpu_timing(&sub, &nsub, &fen, &nfen);
++                mgs_gpu_batch_stats(&tris, &fl, &up, &hit);
++                vi = mgs_mmio_field_count(mgs_host_mmio());
++                wall = (uint64_t)now - p_t0;
++                gx = mgs_prof_ns[MGS_PROF_GX] - p_gx;
++                wt = mgs_prof_ns[MGS_PROF_WAIT] - p_wait;
++                pr = mgs_prof_ns[MGS_PROF_PRESENT] - p_pres;
++                gpu = (sub - p_sub) + (fen - p_fen);
++                /* gx covers everything inside the inline GX call, GPU submit/
++                 * readback included; split them out (gpu counters are global,
++                 * so a presenter-thread readback is clipped at zero). */
++                gxcpu = gx > gpu ? gx - gpu : 0u;
++                code = wall > gx + wt ? wall - gx - wt : 0u;
++                if (p_t0)
++                    fprintf(stderr, "[prof] 5s guest-code=%llums gx-cpu=%llums "
++                            "gpu-submit=%llums gpu-readback=%llums(n=%llu) "
++                            "wait=%llums present=%llums vi-frames=%llu "
++                            "draws=%llu tris=%llu\n",
++                            (unsigned long long)(code / 1000000u),
++                            (unsigned long long)(gxcpu / 1000000u),
++                            (unsigned long long)((sub - p_sub) / 1000000u),
++                            (unsigned long long)((fen - p_fen) / 1000000u),
++                            (unsigned long long)(nfen - p_nfen),
++                            (unsigned long long)(wt / 1000000u),
++                            (unsigned long long)(pr / 1000000u),
++                            (unsigned long long)(vi - p_vi),
++                            (unsigned long long)(fl - p_draw),
++                            (unsigned long long)(tris - p_tri));
++                p_t0 = (uint64_t)now; p_gx = mgs_prof_ns[MGS_PROF_GX];
++                p_wait = mgs_prof_ns[MGS_PROF_WAIT]; p_pres = mgs_prof_ns[MGS_PROF_PRESENT];
++                p_sub = sub; p_fen = fen; p_nfen = nfen; p_vi = vi; p_draw = fl; p_tri = tris;
++            }
++            if (mgs_module_last_pc >= 0x80054958u &&
++                mgs_module_last_pc < 0x80054CA0u) {
++                static unsigned stream_watch_samples;
++                if (stream_watch_samples < 4u) {
++                    const uint32_t* g = mgs_module_gpr(cpu);
++                    unsigned k;
++                    uint32_t voice_cursor = 0xFFFFFFFFu;
++                    if (g[3] >= 0x80000000u && g[3] < 0x81800000u - 0x1B6u)
++                        voice_cursor = mgs_module_guest_read32(cpu, g[3] + 0x1B2u);
++                    fprintf(stderr,
++                            "[stream-watch] sample=%u pc=0x%08X lr=0x%08X "
++                            "sp=0x%08X r3=0x%08X voice-cursor=0x%08X "
++                            "r26=0x%08X r27=0x%08X r28=0x%08X "
++                            "r29=0x%08X r30=0x%08X r31=0x%08X\n",
++                            stream_watch_samples, mgs_module_last_pc,
++                            mgs_module_lr(cpu), g[1], g[3], voice_cursor,
++                            g[26], g[27], g[28], g[29], g[30], g[31]);
++                    for (k = 0; k < 32u; k += 4u)
++                        fprintf(stderr,
++                                "[stream-watch] gpr%02u=%08X %08X %08X %08X\n",
++                                k, g[k], g[k + 1u], g[k + 2u], g[k + 3u]);
++                    if (g[1] >= 0x80000000u && g[1] <= 0x817FFF54u) {
++                        for (k = 0; k < 0xA0u; k += 0x10u)
++                            fprintf(stderr,
++                                    "[stream-watch] stack+%02X %08X %08X %08X %08X\n",
++                                    k,
++                                    mgs_module_guest_read32(cpu, g[1] + k),
++                                    mgs_module_guest_read32(cpu, g[1] + k + 4u),
++                                    mgs_module_guest_read32(cpu, g[1] + k + 8u),
++                                    mgs_module_guest_read32(cpu, g[1] + k + 12u));
++                    }
++                    ++stream_watch_samples;
++                }
++            }
++            guest_watch_t0 = now;
++        }
++#endif
+         if (pst_on && now - pst_t0 >= 1000000000ll) {
+             fprintf(stderr, "[present] 1 s: %u handed over, %u merged before "
+                     "taken, %u refused by the cap, %u same picture, %u shown; "
+@@ -728,7 +1102,16 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+                 mgs_display_add_present_ns(call);
+             }
+         } else {
++#ifdef __SWITCH__
++            /* Sleep until the guest hands over a frame (or 16 ms); the
++             * pad is still read every >= 4 ms inside mgs_video_pump. */
++            SDL_LockMutex(s_frame_mu);
++            if (!__atomic_load_n(&s_present_pending, __ATOMIC_ACQUIRE))
++                SDL_WaitConditionTimeout(s_frame_cv, s_frame_mu, 16);
++            SDL_UnlockMutex(s_frame_mu);
++#else
+             SDL_DelayNS(500000);    /* 0.5 ms: well inside a 20 ms field */
++#endif
+         }
+     }
+     SDL_WaitThread(t, NULL);
+@@ -740,7 +1123,7 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__SWITCH__)
+ #include <execinfo.h>
+ #endif
+ #include <stdarg.h>
+@@ -1016,7 +1399,7 @@ static void on_interrupt(int sig)
+          * changed nothing. backtrace() is not formally async-signal-safe,
+          * but this path is about to _exit anyway, and a stack that is
+          * occasionally garbled beats three rounds of inference. */
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__SWITCH__)
+         {
+             void* frames[24];
+             int n = backtrace(frames, 24);
+@@ -1024,6 +1407,7 @@ static void on_interrupt(int sig)
+             backtrace_symbols_fd(frames, n, 2);
+         }
+ #endif
++        mgs_log_flush_now();
+         _exit(130);
+     }
+     mgs_module_interrupted = 1;
+@@ -1092,14 +1476,29 @@ static void trace_dsp_donecb(void* cpu, const uint32_t* gpr)
+  * whole question. */
+ static void trace_suspend(void* cpu, const uint32_t* gpr)
+ {
+-    fprintf(stderr, "[thr] OSSuspendThread(0x%08X) from 0x%08X\n",
+-            gpr[3], mgs_module_lr(cpu));
++    static unsigned n;
++    if (n++ < 32u)
++        fprintf(stderr, "[thr] OSSuspendThread(0x%08X) from 0x%08X\n",
++                gpr[3], mgs_module_lr(cpu));
+ }
+ 
+ static void trace_resume(void* cpu, const uint32_t* gpr)
+ {
+-    fprintf(stderr, "[thr] OSResumeThread(0x%08X) from 0x%08X\n",
+-            gpr[3], mgs_module_lr(cpu));
++    static unsigned n;
++    if (n++ < 32u)
++        fprintf(stderr, "[thr] OSResumeThread(0x%08X) from 0x%08X\n",
++                gpr[3], mgs_module_lr(cpu));
++}
++
++static void trace_create_thread(void* cpu, const uint32_t* gpr)
++{
++    static unsigned n;
++    if (n++ < 32u)
++        fprintf(stderr,
++                "[thr] OSCreateThread(0x%08X, entry=0x%08X, arg=0x%08X, "
++                "stack=0x%08X, size=0x%08X, priority=%d) from 0x%08X\n",
++                gpr[3], gpr[4], gpr[5], gpr[6], gpr[7], (int32_t)gpr[8],
++                mgs_module_lr(cpu));
+ }
+ 
+ /* Which queues are slept on, and which are woken.
+@@ -1642,7 +2041,18 @@ static void exe_directory(const char* argv0, char* out, size_t out_size)
+     ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1u);
+ 
+     if (n > 0) buf[n] = '\0';
+-    else       snprintf(buf, sizeof buf, "%s", argv0 ? argv0 : ".");
++    else {
++        snprintf(buf, sizeof buf, "%s", argv0 ? argv0 : ".");
++#ifdef __SWITCH__
++        /* Homebrew launchers normally pass the NRO path as argv[0], but
++         * some launchers (and Switch emulators) start it with argc=0.
++         * libnx has no /proc/self/exe to recover the path in that case.
++         * The project is installed at this fixed SD path, so retain the
++         * expected executable directory for disc and data lookup. */
++        if (!argv0 || !*argv0 || !strchr(argv0, '/'))
++            snprintf(buf, sizeof buf, "sdmc:/switch/MGSTTS/MGSTTS.nro");
++#endif
++    }
+ #endif
+ 
+     slash = strrchr(buf, '/');
+@@ -1708,10 +2118,42 @@ int main(int argc, char** argv)
+     FILE* report = stdout;
+     int i;
+ 
++    mgs_log_init();
++    fprintf(stderr, "[boot] main entered argc=%d\n", argc);
++#ifdef __SWITCH__
++    {
++        u32 hos = hosversionGet();
++        fprintf(stderr, "[platform] Horizon=%u.%u.%u raw=0x%06X Atmosphere=%s\n",
++                HOSVER_MAJOR(hos), HOSVER_MINOR(hos), HOSVER_MICRO(hos), hos,
++                hosversionIsAtmosphere() ? "yes" : "no/unknown");
++        {
++            AppletType at = appletGetAppletType();
++            fprintf(stderr, "[platform] appletType=%d (%s)\n", (int)at,
++                    (at == AppletType_Application || at == AppletType_SystemApplication)
++                        ? "title" : "applet/other: low memory");
++            if (at != AppletType_Application && at != AppletType_SystemApplication) {
++                overlay_line("Abra o jogo pelo forwarder/titulo");
++                overlay_line("(modo applet tem pouca memoria)");
++            }
++        }
++    }
++#endif
++    fprintf(stderr, "[stage] parse-arguments\n");
++    fflush(stderr);
++
+     /* Names for every address this host prints. MGS_SYMBOLS overrides the
+      * location for a run started from somewhere other than the tree root. */
+-    mgs_symbols_load(getenv("MGS_SYMBOLS") ? getenv("MGS_SYMBOLS")
+-                                           : "config/symbols");
++    {
++        const char* symbols = getenv("MGS_SYMBOLS");
++#ifdef __SWITCH__
++        if (!symbols || !*symbols)
++            symbols = "sdmc:/switch/MGSTTS/config/symbols";
++#else
++        if (!symbols || !*symbols) symbols = "config/symbols";
++#endif
++        mgs_symbols_load(symbols);
++        fprintf(stderr, "[symbols] directory=%s\n", symbols);
++    }
+ 
+     for (i = 1; i < argc; ++i) {
+         if (!strcmp(argv[i], "--disc1") && i + 1 < argc)       disc1_arg = argv[++i];
+@@ -1725,12 +2167,16 @@ int main(int argc, char** argv)
+     }
+ 
+     memset(&rt, 0, sizeof rt);
++    fprintf(stderr, "[stage] allocate-guest-memory begin MEM1=%u MiB ARAM=%u MiB\n",
++            GUEST_RAM_SIZE/(1024u*1024u), GUEST_ARAM_SIZE/(1024u*1024u));
+     if (!guest_memory_init(&rt.mem)) {
+         fprintf(stderr, "could not allocate guest memory\n");
+         return 1;
+     }
+     printf("guest memory: %u MB MEM1, %u MB ARAM\n",
+            GUEST_RAM_SIZE / (1024u*1024u), GUEST_ARAM_SIZE / (1024u*1024u));
++    fprintf(stderr, "[stage] allocate-guest-memory complete MEM1=%p ARAM=%p VMEM=%p\n",
++            (void*)rt.mem.ram, (void*)rt.mem.aram, (void*)rt.mem.vmem);
+ 
+     /* A DRIVER WITH NO WINDOW IS HEADLESS, WHATEVER THE FLAGS SAY.
+      *
+@@ -1750,10 +2196,12 @@ int main(int argc, char** argv)
+         }
+     }
+ 
++    fprintf(stderr, "[stage] initialize-video requested=%s\n", headless ? "headless" : "windowed");
+     if (!headless && !mgs_video_init("MGS: Twin Snakes")) {
+         fprintf(stderr, "no window (%s); continuing headless\n", "SDL video unavailable");
+         headless = 1;
+     }
++    fprintf(stderr, "[video] presentation=%s\n", headless ? "disabled" : "initialized");
+     /* CONTROLLERS (F376): any SDL3 gamepad - Xbox, PlayStation, Switch,
+      * Steam Deck - on every platform SDL supports, into port 1 beside the
+      * keyboard. Plugging one in later is picked up by the event pump. */
+@@ -1781,6 +2229,7 @@ int main(int argc, char** argv)
+      * anything but the checkout root. That is why a launcher script was still
+      * required to start the port. */
+     exe_directory(argv[0], exe_dir_buf, sizeof exe_dir_buf);
++    fprintf(stderr, "[paths] executable-directory=%s\n", exe_dir_buf);
+ 
+ #ifdef MGS_HAVE_LAUNCHER
+     /* THE LAUNCHER (design document; Ben, 2026-09-25): the discs, the hash
+@@ -1830,6 +2279,8 @@ int main(int argc, char** argv)
+         guest_memory_free(&rt.mem);
+         return 1;
+     }
++    fprintf(stderr, "[stage] mount-disc1 begin source=%s path=%s\n",
++            mgs_disc_source_name(src1), path1);
+     if (!mgs_disc_mount(&disc1, path1)) {
+         /* Naming what was tried AND where it came from, because "not found"
+          * is a different problem from "found the wrong thing". */
+@@ -1841,15 +2292,26 @@ int main(int argc, char** argv)
+     printf("disc 1: %s  [%s, disc %u]  via %s\n",
+            path1, disc1.game_id, disc1.disc_number + 1u,
+            mgs_disc_source_name(src1));
++    fprintf(stderr, "[disc1] mounted path=%s id=%s disc=%u fst_entries=%u source=%s\n",
++            path1, disc1.game_id, disc1.disc_number + 1u,
++            disc1.fst.entry_count, mgs_disc_source_name(src1));
+     overlay_line("DISC 1: %s  (%u FST ENTRIES)", disc1.game_id, disc1.fst.entry_count);
+ 
+     memset(&disc2, 0, sizeof disc2);
+     src2 = mgs_disc_locate(2u, disc2_arg, exe_dir_buf, "GGSPA4", path2, sizeof path2);
+-    if (src2 != MGS_DISC_SOURCE_NONE && mgs_disc_mount(&disc2, path2))
++    fprintf(stderr, "[stage] locate-disc2 source=%s%s%s\n",
++            mgs_disc_source_name(src2), src2 == MGS_DISC_SOURCE_NONE ? "" : " path=",
++            src2 == MGS_DISC_SOURCE_NONE ? "" : path2);
++    if (src2 != MGS_DISC_SOURCE_NONE && mgs_disc_mount(&disc2, path2)) {
+         printf("disc 2: %s  [%s, disc %u]\n", path2, disc2.game_id,
+                disc2.disc_number + 1u);
+-    else
++        fprintf(stderr, "[disc2] mounted path=%s id=%s disc=%u fst_entries=%u\n",
++                path2, disc2.game_id, disc2.disc_number + 1u,
++                disc2.fst.entry_count);
++    } else {
+         printf("disc 2: not mounted (the swap will be refused until it is)\n");
++        fprintf(stderr, "[disc2] unavailable; in-game disc swap cannot succeed\n");
++    }
+ 
+     mgs_profile_start();
+     /* MGS_JOBS=<n> sizes the worker pool; 0 (the default) picks one per
+@@ -1859,6 +2321,8 @@ int main(int argc, char** argv)
+      * byte-identical and the third was not. */
+     {
+         const char* env = getenv("MGS_JOBS");
++        fprintf(stderr, "[stage] create-worker-pool requested=%s\n",
++                env ? env : "automatic");
+         jobs = mgs_jobs_create(env ? (unsigned)strtoul(env, NULL, 0) : 0u);
+     }
+     {
+@@ -1871,30 +2335,22 @@ int main(int argc, char** argv)
+         /* A window gets paced to a frame rate; a headless run does not,
+          * because sleeping on the host clock would make it unreproducible
+          * and reproducibility is the whole point of the headless path. */
+-        /* THE FIELD RATE OF THE DISC, NOT 60. This is the PAL release and
+-         * the guest programs VI for PAL (confirmed against the console:
+-         * VIGetTvFormat's variable reads 1, and its retrace counter
+-         * advances 50 a second), so pacing presentation at 60 ran the
+-         * window 20% fast - the same NTSC assumption F266 found in the
+-         * retrace period, left behind here.
+-         *
+-         * Read from the guest's own register rather than hardcoded, so a
+-         * 60 Hz mode would be honoured if the game were put in one. */
+-        mgs_display_set_fps_cap(headless ? 0u
+-                                : (mgs_mmio_vi_is_pal(mgs_host_mmio()) ? 50u
+-                                                                       : 60u));
++        /* VI_DCR is still at its reset value here; the guest configures it
++         * only after the module begins. Use the disc's region for the initial
++         * presentation cap so PAL does not start at 60 Hz and drift against
++         * its 50 Hz audio/movie clock. Emulated VI timing itself follows the
++         * guest register once it is programmed. */
++        {
++            unsigned region_fps = disc1.game_id[3] == 'P' ? 50u : 60u;
++            mgs_display_set_fps_cap(headless ? 0u : region_fps);
++            fprintf(stderr, "[video] presentation-cap=%u source=disc-region id=%s\n",
++                    headless ? 0u : region_fps, disc1.game_id);
++        }
+     }
+     printf("worker pool: %u threads\n", mgs_jobs_worker_count(jobs));
+-    /* SAY WHAT THE RENDERER ACTUALLY IS.
+-     *
+-     * There is no OpenGL and no Vulkan here: triangles are filled on the CPU
+-     * and the finished frame is handed to SDL. The design document's phase 3
+-     * replaces this with a shader generator on a Vulkan backend, and until
+-     * that exists a log line naming an API we do not use would be a lie in
+-     * the one place someone goes to find out. */
+-    printf("renderer: software rasteriser on %u cores, %s\n",
+-           mgs_jobs_worker_count(jobs) + 1u,
+-           headless ? "no presentation (headless)" : "presenting through SDL3");
++    fprintf(stderr, "[workers] count=%u\n", mgs_jobs_worker_count(jobs));
++    /* The renderer can be hardware-backed through Deko3D or fall back to the
++     * CPU rasteriser. The log below reports which path actually initialized. */
+     /* THE AUDIO DEVICE, and why it opens even headless-adjacent.
+      *
+      * The mixer runs regardless, because the guest's timing depends on voice
+@@ -1910,7 +2366,15 @@ int main(int argc, char** argv)
+      * Three separate "the audio is clean" conclusions came out of that,
+      * against a user who could hear it juddering. A headless run still
+      * opens nothing by default, so batch runs stay silent. */
+-    if (!headless || getenv("MGS_AUDIO")) mgs_audio_open(32000u);
++    fprintf(stderr, "[stage] initialize-audio rate=32000 enabled=%s\n",
++            (!headless || getenv("MGS_AUDIO")) ? "yes" : "no (headless default)");
++    if (!headless || getenv("MGS_AUDIO")) {
++        int audio_ok = mgs_audio_open(32000u);
++        fprintf(stderr, "[audio] device=%s rate=32000\n",
++                audio_ok && mgs_audio_have_device() ? "ready" : "unavailable; guest mixer remains active");
++    } else {
++        fprintf(stderr, "[audio] device=not-requested; guest mixer remains active\n");
++    }
+     {   /* The run loop paces the guest against the device; see
+          * mgs_audio_pace for why it is not done inside the mixer. */
+         void mgs_module_set_pace(void (*fn)(void));
+@@ -1939,24 +2403,32 @@ int main(int argc, char** argv)
+      * silently keeps the CPU path - which is right, and worth knowing
+      * before reading a headless measurement as if it exercised this. */
+     if (!getenv("MGS_NO_GPU")) {
++        fprintf(stderr, "[stage] initialize-gpu begin size=%ux%u\n",
++                MGS_EFB_WIDTH, MGS_EFB_HEIGHT);
+         if (mgs_gpu_init(MGS_EFB_WIDTH, MGS_EFB_HEIGHT)) {
+             /* mgs_display_init reads mgs_gpu_ready() and sets the flag
+              * itself, after mgs_raster_init has zeroed everything. */
+-            printf("renderer: SDL3 GPU (%s), the CPU rasteriser is idle"
++            printf("renderer: GPU backend (%s), the CPU rasteriser is idle"
+                    "  (MGS_NO_GPU=1 for the software path)\n",
+                    mgs_gpu_driver() ? mgs_gpu_driver() : "?");
++            fprintf(stderr, "[renderer] backend=%s status=ready\n",
++                    mgs_gpu_driver() ? mgs_gpu_driver() : "unknown");
+         } else {
+             printf("renderer: no GPU device; keeping the software "
+                    "rasteriser\n");
++            fprintf(stderr, "[renderer] backend=software fallback=gpu-init-failed\n");
+         }
+     } else {
+         printf("renderer: software rasteriser (MGS_NO_GPU is set)\n");
++        fprintf(stderr, "[renderer] backend=software reason=MGS_NO_GPU\n");
+     }
+ 
+     overlay_line("DISC 2: %s", disc2.mounted ? "MOUNTED" : "NOT MOUNTED");
+     overlay_line("WORKERS: %u THREADS", mgs_jobs_worker_count(jobs));
+ 
+     mgs_dvd_init(&dvd, &disc1, jobs, &rt.mem);
++    fprintf(stderr, "[stage] bind-runtime-services disc1=%s disc2=%s\n",
++            disc1.game_id, disc2.mounted ? disc2.game_id : "unavailable");
+     mgs_disc_set_bind(&rt, &disc1, disc2.mounted ? &disc2 : NULL);
+     mgs_dvd_bind(&rt, &dvd);
+ 
+@@ -1969,12 +2441,14 @@ int main(int argc, char** argv)
+ 
+     mgs_runtime_set_current(&rt);
+     mgs_sched_init(&rt);
++    fprintf(stderr, "[stage] runtime-and-scheduler ready\n");
+ 
+     /* Prove the pieces are wired before anything tries to run: a read that
+      * goes through the real disc, the real FST and the real worker pool,
+      * landing in real guest memory.
+      */
+     {
++        fprintf(stderr, "[stage] dvd-self-check begin file=shared/mgso_pal.rel bytes=32\n");
+         long n = mgs_dvd_read_sync(&dvd, "shared/mgso_pal.rel", 0x80100000u, 0u, 32u);
+         printf("self-check: read %ld bytes of the overlay; first word 0x%08X "
+                "(its module id)\n", n, guest_read32(&rt.mem, 0x80100000u));
+@@ -1989,6 +2463,7 @@ int main(int argc, char** argv)
+         MgsDolInfo dol;
+         if (!mgs_dol_load_from_disc(&rt.mem, &disc1, &dol)) {
+             fprintf(stderr, "could not load main.dol into guest memory\n");
++            fprintf(stderr, "[dol] main.dol load failed\n");
+         } else {
+             /* The boot ROM's legacy, written AFTER the DOL is loaded - the
+              * DOL's own bss clear would otherwise wipe it - and before the
+@@ -1998,6 +2473,9 @@ int main(int argc, char** argv)
+             printf("loaded main.dol: %u sections, %u bytes, bss 0x%08X+%u, entry 0x%08X\n",
+                    dol.section_count, dol.loaded_bytes, dol.bss_address,
+                    dol.bss_size, dol.entry_point);
++            fprintf(stderr, "[dol] loaded sections=%u bytes=%u bss=0x%08X+%u entry=0x%08X\n",
++                    dol.section_count, dol.loaded_bytes, dol.bss_address,
++                    dol.bss_size, dol.entry_point);
+             overlay_line("DOL: %u SECTIONS  %u KB", dol.section_count,
+                          dol.loaded_bytes / 1024u);
+         }
+@@ -2017,6 +2495,18 @@ int main(int argc, char** argv)
+             printf("module: found %s\n", module_path);
+         }
+     }
++#ifdef __SWITCH__
++    /* The NRO links the recompiled DOL+REL and staticrecomp_get_module
++     * directly into itself. module_nx.c provides the loader shim, which
++     * ignores this token and resolves exported symbols from the embedded
++     * image. Searching the SD card for a separate module here made a
++     * correctly packaged NRO stop after its boot report without running the
++     * game. */
++    if (!module_path) {
++        module_path = "builtin:static";
++        fprintf(stderr, "[module] using game code embedded in this NRO\n");
++    }
++#endif
+ 
+     if (!module_path) {
+         printf("\nNo module found and none given: the runtime is up, but\n"
+@@ -2026,8 +2516,10 @@ int main(int argc, char** argv)
+         void* cpu;
+ 
+         printf("\nloading module: %s\n", module_path);
++        fprintf(stderr, "[stage] load-module path=%s\n", module_path);
+         if (!mgs_module_load(&mod, module_path)) {
+             fprintf(stderr, "  failed: %s\n", mod.error);
++            fprintf(stderr, "[module] load-failed detail=%s\n", mod.error);
+         } else {
+             overlay_line("MODULE: %s  ENTRY 0x%08X", mod.game_id, mod.entry_point);
+             overlay_line("CHUNKS: %u   REL MODULES: %u", mod.chunk_ranges, mod.rel_modules);
+@@ -2036,6 +2528,9 @@ int main(int argc, char** argv)
+             printf("  cpu state    : %u bytes\n", mod.cpu_state_size);
+             printf("  code ranges  : %u   chunks: %u   rel modules: %u\n",
+                    mod.code_ranges, mod.chunk_ranges, mod.rel_modules);
++            fprintf(stderr, "[module] loaded game_id=%s entry=0x%08X cpu_state=%u code_ranges=%u chunks=%u rel_modules=%u\n",
++                    mod.game_id, mod.entry_point, mod.cpu_state_size,
++                    mod.code_ranges, mod.chunk_ranges, mod.rel_modules);
+ 
+             /* The module's game id must match the disc's, or we would run one
+              * game's code against another's assets and fail somewhere
+@@ -2043,12 +2538,15 @@ int main(int argc, char** argv)
+             if (strncmp(mod.game_id, disc1.game_id, 6) != 0) {
+                 fprintf(stderr, "  REFUSED: module is for %s, disc is %s\n",
+                         mod.game_id, disc1.game_id);
++                fprintf(stderr, "[module] refused reason=game-id-mismatch\n");
+             } else {
+                 cpu = mgs_module_new_cpu_state(&mod, rt.mem.ram, GUEST_RAM_SIZE);
+                 if (!cpu) {
+                     fprintf(stderr, "  REFUSED: unexpected CPU state size %u; the\n"
+                                     "  layout this host was built against has moved.\n",
+                             mod.cpu_state_size);
++                    fprintf(stderr, "[module] refused reason=cpu-state-layout size=%u\n",
++                            mod.cpu_state_size);
+                 } else {
+                     /* Point the SDK shims at the module's registers, so a
+                      * shim reads exactly what the translated code passed. */
+@@ -2093,6 +2591,7 @@ int main(int argc, char** argv)
+                      * entirely, so a boot failure can be attributed to it or
+                      * cleared of it in one run. */
+                     if (!getenv("MGS_NO_DISPLAY")) {
++                        fprintf(stderr, "[stage] initialize-display begin\n");
+                         mgs_display_init(&rt.mem);
+                         /* Audio RAM. ARInit probes it before anything else
+                          * can use it, and the boot stops in __ARChecksize
+@@ -2123,6 +2622,9 @@ int main(int argc, char** argv)
+                     mgs_module_set_display(display_pump);
+                     mgs_module_set_frame(frame_pump);
+                     mgs_module_set_progress(progress_counter);
++                    fprintf(stderr, "[display] callbacks-installed windowed=%s framebuffer=0x%08X card=%s\n",
++                            headless ? "no" : "yes",
++                            mgs_mmio_xfb_address(mgs_host_mmio()), mgs_card_path());
+                     }
+ 
+                     /* Tell the interrupt layer where the guest's own
+@@ -2184,6 +2686,15 @@ int main(int argc, char** argv)
+                             mgs_module_trace_calls3(0x80023CCCu, trace_suspend);
+                             mgs_module_trace_calls4(0x80023A44u, trace_resume);
+                         }
++#ifdef __SWITCH__
++                        /* The Switch log is the only practical evidence when
++                         * the guest cannot return from its first scheduler
++                         * selection. Capture bounded thread creation and
++                         * activation records directly in the NRO log. */
++                        mgs_module_trace_calls(0x800235BCu, trace_create_thread);
++                        mgs_module_trace_calls2(0x80023A44u, trace_resume);
++                        mgs_module_trace_calls3(0x80023CCCu, trace_suspend);
++#endif
+                         if (getenv("MGS_TRACE_DSPCB")) {
+                             mgs_module_trace_calls(0x80032924u, trace_dsp_initcb);
+                             mgs_module_trace_calls2(0x80032988u, trace_dsp_donecb);
+@@ -2217,9 +2728,12 @@ int main(int argc, char** argv)
+                             }
+                         }
+                         printf("  patch table  : installed\n");
++                        fprintf(stderr, "[patches] dispatch-hook=installed native-module=%s\n",
++                                s_native_module ? "yes" : "no");
+                     } else {
+                         printf("  patch table  : module has no hook; the\n"
+                                "                 translated SDK will run instead\n");
++                        fprintf(stderr, "[patches] dispatch-hook=unavailable\n");
+                     }
+ 
+                     overlay_line("PATCH TABLE: %s",
+@@ -2227,6 +2741,12 @@ int main(int argc, char** argv)
+                     overlay_line("RUNNING FROM 0x%08X", mod.entry_point);
+                     if (!headless) { overlay_draw(1); mgs_video_present(); }
+                     printf("\nrunning from 0x%08X ...\n\n", mod.entry_point);
++                    fprintf(stderr, "[stage] guest-run begins entry=0x%08X presentation=%s step-limit=%s\n",
++                            mod.entry_point,
++                            (!headless && !getenv("MGS_PRESENT_INLINE")) ? "threaded" :
++                                (headless ? "headless" : "inline"),
++                            getenv("MGS_STEPS") ? getenv("MGS_STEPS") :
++                            (headless ? "40000000" : "unlimited"));
+                     {
+                         /* MGS_STEPS overrides the ceiling. The default is a
+                          * few seconds of guest time - enough to reach the
+@@ -2270,6 +2790,8 @@ int main(int argc, char** argv)
+                          * renderer's counters final, before anything below
+                          * reads them. */
+                         { void mgs_display_gx_stop(void); mgs_display_gx_stop(); }
++                        fprintf(stderr, "[stage] guest-run ended steps=%llu stop=%u pc=0x%08X\n",
++                                (unsigned long long)r.steps, (unsigned)r.stop, r.pc);
+                         static const char* why[] = {
+                             "no code for that address",
+                             "guest is spinning",
+@@ -2279,6 +2801,19 @@ int main(int argc, char** argv)
+                         };
+                         printf("\nstopped after %llu steps: %s, pc = 0x%08X\n",
+                                (unsigned long long)r.steps, why[r.stop], r.pc);
++                        fprintf(stderr, "[run] result=%s steps=%llu pc=0x%08X exception=0x%08X cause=0x%08X srr0=0x%08X msr=0x%08X\n",
++                                why[r.stop], (unsigned long long)r.steps, r.pc,
++                                r.exception, r.program_cause, r.srr0, r.msr);
++                        {
++                            uint64_t pushed = 0, dropped = 0, underruns = 0;
++                            mgs_audio_stats(&pushed, &dropped, &underruns);
++                            fprintf(stderr, "[audio-stats] device=%s pushed=%llu dropped=%llu underruns=%llu queued=%u\n",
++                                    mgs_audio_have_device() ? "ready" : "unavailable",
++                                    (unsigned long long)pushed,
++                                    (unsigned long long)dropped,
++                                    (unsigned long long)underruns,
++                                    mgs_audio_queued());
++                        }
+                         {
+                             /* r13 and r2 are the small-data-area bases, set
+                              * once by __init_registers. A wrong r13 makes
+diff --git a/host/mgs_prof.h b/host/mgs_prof.h
+new file mode 100644
+index 0000000..920ee5b
+--- /dev/null
++++ b/host/mgs_prof.h
+@@ -0,0 +1,17 @@
++#ifndef MGS_PROF_H
++#define MGS_PROF_H
++/* Cheap time accounting for the console log ([prof] line). Only at coarse
++ * boundaries; each bucket has a single writer thread. No-ops off-Switch. */
++#ifdef __SWITCH__
++#include <switch.h>
++#include <stdint.h>
++enum { MGS_PROF_GX, MGS_PROF_WAIT, MGS_PROF_PRESENT, MGS_PROF_N };
++extern uint64_t mgs_prof_ns[MGS_PROF_N];
++static inline uint64_t mgs_prof_now(void) { return armTicksToNs(armGetSystemTick()); }
++#define PROF_BEGIN(v) uint64_t v = mgs_prof_now()
++#define PROF_END(v, b) (mgs_prof_ns[b] += mgs_prof_now() - (v))
++#else
++#define PROF_BEGIN(v) ((void)0)
++#define PROF_END(v, b) ((void)0)
++#endif
++#endif
+diff --git a/host/module.c b/host/module.c
+index ff286b7..cfc2e6e 100644
+--- a/host/module.c
++++ b/host/module.c
+@@ -10,6 +10,7 @@
+  * rather than linked so the same module can also be run by a host that has no
+  * patch table.
+  */
++#include "mgs_prof.h"
+ #include "platform/sdl_video.h"
+ #include "module.h"
+ #include "platform/mmio.h"
+@@ -1597,6 +1598,7 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+     uint64_t trace_from = 0u;
+     uint64_t trace_every = 0u;
+     uint64_t heartbeat = 0u;
++    uint64_t heartbeat_next = 0u;
+     int profile = 0;
+     uint32_t caller_of = 0u;
+     unsigned caller_size_reg = 5u;
+@@ -1606,6 +1608,8 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+      * path is the interesting part. */
+     {
+         const char* env = getenv("MGS_TRACE_STEPS");
++        int trace_configured = env != NULL;
++        int heartbeat_configured;
+         trace_steps = env ? (uint64_t)strtoull(env, NULL, 0) : 0u;
+         env = getenv("MGS_TRACE_FROM");
+         trace_from = env ? (uint64_t)strtoull(env, NULL, 0) : 0u;
+@@ -1614,8 +1618,27 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+          * without producing 40 million lines. */
+         env = getenv("MGS_TRACE_EVERY");
+         trace_every = env ? (uint64_t)strtoull(env, NULL, 0) : 0u;
++#ifdef __SWITCH__
++        /* The console has no terminal to show whether a black or frozen
++         * picture is still executing guest code. Emit a lightweight progress
++         * record periodically by default; allow the usual environment flag
++         * to override it, including setting zero to disable it. */
++        heartbeat = 50000000ull;
++        /* Opt-in: set MGS_TRACE_STEPS=N for a startup pc trace. It is off by
++         * default so the per-step diagnostic branch stays disabled. */
++#endif
+         env = getenv("MGS_HEARTBEAT");
+-        heartbeat = env ? (uint64_t)strtoull(env, NULL, 0) : 0u;
++        heartbeat_configured = env != NULL;
++        if (env) heartbeat = (uint64_t)strtoull(env, NULL, 0);
++        env = getenv("MGS_TRACE_STEPS");
++        if (env) trace_steps = (uint64_t)strtoull(env, NULL, 0);
++        heartbeat_next = heartbeat;
++        fprintf(stderr, "[diag] guest-heartbeat=%llu steps%s\n",
++                (unsigned long long)heartbeat,
++                heartbeat_configured ? " (configured)" : " (default)");
++        fprintf(stderr, "[diag] guest-trace-first=%llu steps%s\n",
++                (unsigned long long)trace_steps,
++                trace_configured ? " (configured)" : " (default)");
+         profile = getenv("MGS_PROFILE") != NULL;
+         s_cycle_census = getenv("MGS_CYCLE_CENSUS") != NULL;
+         /* MGS_RUN_SECONDS=<n>: STOP THE RUN AT A WALL-CLOCK TIME.
+@@ -1710,7 +1733,7 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+      * off in an ordinary run, and testing each on every step was part of
+      * what made this loop 10% of the program. */
+     const int diag_any = (s_memwatch_addr != 0u) || profile ||
+-                         (caller_of != 0u) || (heartbeat != 0u) ||
++                         (caller_of != 0u) ||
+                          (trace_every != 0u) || (trace_steps != 0u);
+     for (r.steps = 0; r.steps < max_steps && !mgs_module_interrupted; ++r.steps) {
+         uint32_t pc;
+@@ -1921,6 +1944,8 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+             frame_snapshot(cpu);
+             if (s_frame) s_frame();
+             ++r.frames;
++            if ((r.frames % 50u) == 0u)
++                mgs_mmio_report_pad(mmio_p);
+         }
+ 
+         /* The graphics processor's completion signal, checked far more often
+@@ -2023,7 +2048,7 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+          * against can actually happen. */
+         if (!wall_clock &&
+             (gt >= due_pace ? (due_pace = gt + 8192ull, 1) : 0) && s_pace)
+-            s_pace();
++            { PROF_BEGIN(tp); s_pace(); PROF_END(tp, MGS_PROF_WAIT); }
+ 
+         if ((gt >= due_pump ? (due_pump = gt + 4096ull, 1) : 0) && s_pump)
+             s_pump(mod, cpu, s_pump_user);
+@@ -2204,11 +2229,17 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+                 caller_sample(lr, caller_size_reg < 32u ? g[caller_size_reg] : 0u);
+             }
+ 
++            if (trace_every ? ((r.steps % trace_every) < trace_steps)
++                            : (r.steps >= trace_from && r.steps < trace_from + trace_steps))
++                fprintf(stderr, "  step %llu  pc = 0x%08X\n",
++                        (unsigned long long)r.steps, pc);
++        }
++
+             /* MGS_HEARTBEAT=N prints progress every N steps. A run that stops
+              * producing output is either stuck in the guest or stuck in the
+              * host, and those want completely different investigations; this is
+              * the cheapest thing that tells them apart. */
+-            if (heartbeat && (r.steps % heartbeat) == 0ull) {
++            if (heartbeat && r.steps >= heartbeat_next) {
+                 /* Steps alone say the host is alive, which is rarely the
+                  * question. What matters is whether the GAME is getting
+                  * anywhere, so the counters that move when it does are here
+@@ -2218,13 +2249,9 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+                         (unsigned long long)r.steps, pc,
+                         (unsigned long long)(s_progress ? s_progress(0) : 0),
+                         (unsigned long long)(s_progress ? s_progress(1) : 0));
++                heartbeat_next = r.steps + heartbeat;
+             }
+ 
+-            if (trace_every ? ((r.steps % trace_every) < trace_steps)
+-                            : (r.steps >= trace_from && r.steps < trace_from + trace_steps))
+-                fprintf(stderr, "  step %llu  pc = 0x%08X\n",
+-                        (unsigned long long)r.steps, pc);
+-        }
+ 
+         /* Refill the cycle budget. The translated code decrements it and
+          * returns when it hits zero; leaving it empty would return
+diff --git a/runtime/dvd/disc.c b/runtime/dvd/disc.c
+index 9461dfa..9318c88 100644
+--- a/runtime/dvd/disc.c
++++ b/runtime/dvd/disc.c
+@@ -42,6 +42,9 @@ static struct {
+  * costs nothing worth measuring next to the file I/O it guards.
+  */
+ static pthread_mutex_t s_tally_lock = PTHREAD_MUTEX_INITIALIZER;
++static volatile unsigned long s_read_count;   /* summarised in the 5 s watch line */
++unsigned long mgs_dvd_read_count(void);
++unsigned long mgs_dvd_read_count(void) { return s_read_count; }
+ 
+ /* Set by the DVD shims from the guest call chain before each read.
+  *
+@@ -388,7 +391,8 @@ long mgs_disc_read_abs(MgsDisc* disc, void* out, uint32_t offset, uint32_t lengt
+             pthread_mutex_lock(&s_tally_lock);
+             ++seen;
+             pthread_mutex_unlock(&s_tally_lock);
+-            if (getenv("MGS_TRACE_DVD") || seen <= 100ul || (seen % 20ul) == 0ul)
++            s_read_count = seen;
++            if (getenv("MGS_TRACE_DVD"))
+                 fprintf(stderr, "[disc] read %7u bytes  %s + 0x%X\n",
+                         length, path, offset - e.offset_or_parent);
+         }
+diff --git a/runtime/gfx/gpu.c b/runtime/gfx/gpu.c
+index 6b276d2..cd0cda1 100644
+--- a/runtime/gfx/gpu.c
++++ b/runtime/gfx/gpu.c
+@@ -6,6 +6,7 @@
+ #include <time.h>
+ 
+ static uint64_t s_frames, s_readbacks, s_bytes;
++static uint64_t s_ns_submit, s_ns_fence, s_ns_map, s_n_submit, s_n_fence;
+ 
+ #if defined(MGS_HAVE_SDL3)
+ #include <SDL3/SDL.h>
+@@ -48,7 +49,7 @@ static int                    s_tev_shader;  /* gxtev.frag, not gx.frag */
+  * readback's fence is the obvious suspect - and it is a suspect rather than
+  * a conclusion until the two halves are timed separately, because "obvious"
+  * has been wrong three times today. MGS_TIME_GPU=1. */
+-static uint64_t s_ns_submit, s_ns_fence, s_ns_map, s_n_submit, s_n_fence;
++
+ static int      s_time_gpu = -1;
+ 
+ static uint64_t now_ns(void)
+diff --git a/runtime/gfx/shaders/gx_deko.vert b/runtime/gfx/shaders/gx_deko.vert
+new file mode 100644
+index 0000000..f6dad65
+--- /dev/null
++++ b/runtime/gfx/shaders/gx_deko.vert
+@@ -0,0 +1,30 @@
++#version 460
++
++struct MgsGpuVertex {
++    vec4 pos;
++    vec4 colour;
++    vec2 uv0;
++    vec2 uv1;
++    vec2 uv2;
++    vec2 uv3;
++};
++
++layout(std430, binding = 0) readonly buffer VertexData {
++    MgsGpuVertex vertices[];
++};
++
++layout(location = 0) out vec4 v_colour;
++layout(location = 1) out vec2 v_uv[4];
++
++void main()
++{
++    /* uam consumes desktop GLSL, where the built-in is gl_VertexID.
++     * gl_VertexIndex is Vulkan GLSL and is undeclared in uam's Mesa frontend. */
++    MgsGpuVertex v = vertices[gl_VertexID];
++    gl_Position = v.pos;
++    v_colour = v.colour;
++    v_uv[0] = v.uv0;
++    v_uv[1] = v.uv1;
++    v_uv[2] = v.uv2;
++    v_uv[3] = v.uv3;
++}
+diff --git a/runtime/gfx/shaders/gxtev_deko.frag b/runtime/gfx/shaders/gxtev_deko.frag
+new file mode 100644
+index 0000000..f2e3a3b
+--- /dev/null
++++ b/runtime/gfx/shaders/gxtev_deko.frag
+@@ -0,0 +1,198 @@
++#version 460
++
++layout(location = 0) in vec4 v_colour;
++layout(location = 1) in vec2 v_uv[4];
++
++layout(location = 0) out vec4 out_colour;
++
++/* FOUR SAMPLERS, because a stage names its own map. Indexing them by
++ * `T.unit[s].x` is dynamic but UNIFORM - it comes from the uniform block,
++ * so it is the same for every fragment in the draw, which is what GLSL 4.50
++ * requires of a sampler array index without an extension. */
++layout(binding = 0) uniform sampler2D u_tex[4];
++
++layout(std140, binding = 3) uniform TevState {
++    ivec4 reg[4];     /* the four TEV registers as the draw starts, r,g,b,a */
++    uvec4 env[16];    /* x = colour environment, y = alpha environment      */
++    ivec4 konst[16];  /* xyz = the stage's konst colour, w = its konst alpha*/
++    ivec4 swap[4];    /* the four swap tables, as source channel indices    */
++    ivec4 unit[16];   /* x = which texture unit this stage samples          */
++    ivec4 ctl;        /* x stages, y configured, z has_texture, w swap_set  */
++    ivec4 atest;      /* x ref0, y ref1, z op0, w op1                       */
++    ivec4 atest2;     /* x logic, y enabled                                 */
++} T;
++
++/* The registers the stages chain through. A global because GLSL's array
++ * parameters would copy them at every call, four times a stage. */
++ivec4 reg[4];
++
++int clamp255(int v) { return clamp(v, 0, 255); }
++
++/* Line for line runtime/gx/tev.c's `combine`, including the divisions.
++ * Signed integer division truncates toward zero in GLSL as it does in C, so
++ * writing them as shifts would round differently for negative values - and
++ * TEV registers are signed 11-bit, so negative values happen. */
++int combine(int a, int b, int c, int d,
++            uint op, uint bias, uint scale, uint clamp_out)
++{
++    int bias_v = (bias == 1u) ? 128 : ((bias == 2u) ? -128 : 0);
++    int cc = c + (c >> 7);     /* 0-255 read as 0-256 so 255 is a full one */
++    int v;
++
++    v = d * 256 + a * (256 - cc) + b * cc;
++    v = v / 256;
++
++    if (op == 1u) v = d - (v - d);
++    v += bias_v;
++
++    if (scale == 1u)      v *= 2;
++    else if (scale == 2u) v *= 4;
++    else if (scale == 3u) v /= 2;
++
++    return (clamp_out != 0u) ? clamp255(v) : v;
++}
++
++ivec3 color_input(uint sel, ivec4 tx, ivec4 ra, ivec3 kc)
++{
++    switch (sel) {
++        case 0u:  return reg[0].rgb;         /* cprev */
++        case 1u:  return ivec3(reg[0].a);    /* aprev */
++        case 2u:  return reg[1].rgb;         /* c0    */
++        case 3u:  return ivec3(reg[1].a);    /* a0    */
++        case 4u:  return reg[2].rgb;         /* c1    */
++        case 5u:  return ivec3(reg[2].a);    /* a1    */
++        case 6u:  return reg[3].rgb;         /* c2    */
++        case 7u:  return ivec3(reg[3].a);    /* a2    */
++        case 8u:  return tx.rgb;             /* texc  */
++        case 9u:  return ivec3(tx.a);        /* texa  */
++        case 10u: return ra.rgb;             /* rasc  */
++        case 11u: return ivec3(ra.a);        /* rasa  */
++        case 12u: return ivec3(255);         /* one   */
++        case 13u: return ivec3(128);         /* half  */
++        case 14u: return kc;                 /* konst */
++        default:  return ivec3(0);           /* zero  */
++    }
++}
++
++int alpha_input(uint sel, ivec4 tx, ivec4 ra, int ka)
++{
++    switch (sel) {
++        case 0u: return reg[0].a;
++        case 1u: return reg[1].a;
++        case 2u: return reg[2].a;
++        case 3u: return reg[3].a;
++        case 4u: return tx.a;
++        case 5u: return ra.a;
++        case 6u: return ka;
++        default: return 0;
++    }
++}
++
++/* Reorder one colour through a swap table. The table holds source channel
++ * indices in r,g,b,a order, which is libogc's layout - see tev.c, where
++ * following Dolphin's comment instead emptied the green channel. */
++ivec4 swap_of(ivec4 c, ivec4 t)
++{
++    int ch[4] = int[4](c.r, c.g, c.b, c.a);
++    return ivec4(ch[t.x], ch[t.y], ch[t.z], ch[t.w]);
++}
++
++bool atest_one(int a, int op, int ref)
++{
++    switch (op) {
++        case 0: return false;
++        case 1: return a <  ref;
++        case 2: return a == ref;
++        case 3: return a <= ref;
++        case 4: return a >  ref;
++        case 5: return a != ref;
++        case 6: return a >= ref;
++        default: return true;
++    }
++}
++
++void main()
++{
++    vec4  t = texture(u_tex[0], v_uv[0]);
++    ivec4 rasc = ivec4(round(v_colour * 255.0));
++    int s;
++
++    /* GEN_MODE never written: the hardware's power-on default, which the SDK
++     * describes as "modulate". Same fallback as the CPU path. */
++    if (T.ctl.y == 0) {
++        out_colour = (T.ctl.z != 0) ? v_colour * t : v_colour;
++        return;
++    }
++
++    reg[0] = T.reg[0]; reg[1] = T.reg[1];
++    reg[2] = T.reg[2]; reg[3] = T.reg[3];
++
++    for (s = 0; s < T.ctl.x; ++s) {
++        uint  ce = T.env[s].x, ae = T.env[s].y;
++        /* THIS STAGE'S OWN TEXEL. Feeding every stage stage zero's is what
++         * made the movie green-and-magenta striped on the software path
++         * (tev.c) and too bright on this one: its video frame is a
++         * luminance plane and two chroma planes in three stages, and with
++         * one texel for all three, two of them read luma. */
++        /* Clamped although the C side cannot produce anything else: an
++         * out-of-range index into a sampler array is undefined on the
++         * GPU, and "undefined" here would mean a driver-dependent
++         * picture that reproduces on one machine and not another. */
++        int   un = clamp(T.unit[s].x, 0, 3);
++        ivec4 texc = ivec4(round(texture(u_tex[un], v_uv[un]) * 255.0));
++        ivec4 tc = texc, rc = rasc;
++        ivec3 kc = T.konst[s].rgb;
++        int   ka = T.konst[s].w;
++        int   dst_c = int((ce >> 22) & 3u), dst_a = int((ae >> 22) & 3u);
++        ivec3 a, b, c, d, oc;
++        uint  op, bias, sc, cl;
++        int   oa;
++
++        if (T.ctl.w != 0) {
++            tc = swap_of(texc, T.swap[(ae >> 2) & 3u]);
++            rc = swap_of(rasc, T.swap[ae & 3u]);
++        }
++
++
++        a = color_input((ce >> 12) & 0xFu, tc, rc, kc);
++        b = color_input((ce >>  8) & 0xFu, tc, rc, kc);
++        c = color_input((ce >>  4) & 0xFu, tc, rc, kc);
++        d = color_input((ce      ) & 0xFu, tc, rc, kc);
++
++        op = (ce >> 18) & 1u; bias = (ce >> 16) & 3u;
++        sc = (ce >> 20) & 3u; cl   = (ce >> 19) & 1u;
++        oc.x = combine(a.x, b.x, c.x, d.x, op, bias, sc, cl);
++        oc.y = combine(a.y, b.y, c.y, d.y, op, bias, sc, cl);
++        oc.z = combine(a.z, b.z, c.z, d.z, op, bias, sc, cl);
++
++        oa = combine(alpha_input((ae >> 13) & 7u, tc, rc, ka),
++                     alpha_input((ae >> 10) & 7u, tc, rc, ka),
++                     alpha_input((ae >>  7) & 7u, tc, rc, ka),
++                     alpha_input((ae >>  4) & 7u, tc, rc, ka),
++                     (ae >> 18) & 1u, (ae >> 16) & 3u,
++                     (ae >> 20) & 3u, (ae >> 19) & 1u);
++
++        reg[dst_c].rgb = oc;
++        reg[dst_a].a   = oa;
++    }
++
++    {
++        ivec4 fin = ivec4(clamp255(reg[0].r), clamp255(reg[0].g),
++                          clamp255(reg[0].b), clamp255(reg[0].a));
++        if (T.atest2.y != 0) {
++            bool r0 = atest_one(fin.a, T.atest.z, T.atest.x);
++            bool r1 = atest_one(fin.a, T.atest.w, T.atest.y);
++            bool pass;
++            switch (T.atest2.x) {
++                case 0:  pass = r0 && r1; break;
++                case 1:  pass = r0 || r1; break;
++                case 2:  pass = r0 != r1; break;
++                default: pass = r0 == r1; break;
++            }
++            if (!pass) discard;
++        }
++        out_colour = vec4(fin) / 255.0;
++    }
++}
++
++
+diff --git a/runtime/gx/fifo.c b/runtime/gx/fifo.c
+index 77efb7c..2705346 100644
+--- a/runtime/gx/fifo.c
++++ b/runtime/gx/fifo.c
+@@ -660,6 +660,9 @@ static void dispatch(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned len)
+ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+ {
+     unsigned i;
++#ifdef __SWITCH__
++    static unsigned switch_command_trace;
++#endif
+ 
+     for (i = 0; i < n; ++i) {
+         /* A ring of what the parser has just seen. A desync reports a byte
+@@ -756,7 +759,22 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+             }
+ 
+             if (gx->have >= len) {
++#ifdef __SWITCH__
++                if (switch_command_trace < 32u)
++                    fprintf(stderr,
++                            "[gx-command] begin #%u op=%02X len=%u stream=%llu\n",
++                            switch_command_trace + 1u, gx->opcode, len,
++                            (unsigned long long)gx->stream_pos);
++#endif
+                 dispatch(gx, gx->opcode, gx->buf, len);
++#ifdef __SWITCH__
++                if (switch_command_trace < 32u) {
++                    fprintf(stderr, "[gx-command] end #%u op=%02X parsed=%llu\n",
++                            switch_command_trace + 1u, gx->opcode,
++                            (unsigned long long)gx->commands);
++                    ++switch_command_trace;
++                }
++#endif
+                 gx->have = gx->want = 0u;
+ 
+                 /* Once per COMMAND, which is the granularity that matters:
+@@ -765,7 +783,24 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+                  * for as long as the list takes - and the engine's lists run
+                  * for minutes. The rasteriser's own checks do not help,
+                  * because most of that time is spent in this parser. */
+-                if (gx->abandon && gx->abandon()) return;
++#ifdef __SWITCH__
++                if (switch_command_trace <= 8u)
++                    fprintf(stderr, "[gx-abandon] begin after=%llu\n",
++                            (unsigned long long)gx->commands);
++#endif
++                if (gx->abandon && gx->abandon()) {
++#ifdef __SWITCH__
++                    if (switch_command_trace <= 9u)
++                        fprintf(stderr, "[gx-abandon] interrupted after=%llu\n",
++                                (unsigned long long)gx->commands);
++#endif
++                    return;
++                }
++#ifdef __SWITCH__
++                if (switch_command_trace <= 9u)
++                    fprintf(stderr, "[gx-abandon] end after=%llu\n",
++                            (unsigned long long)gx->commands);
++#endif
+             }
+         }
+     }
+diff --git a/runtime/os/ppc_shims.c b/runtime/os/ppc_shims.c
+index 348973c..d5bba83 100644
+--- a/runtime/os/ppc_shims.c
++++ b/runtime/os/ppc_shims.c
+@@ -32,7 +32,6 @@
+ 
+ static uint32_t s_hid0;
+ static uint32_t s_hid2;
+-static uint32_t s_msr;
+ 
+ /* --- HID and MSR: remembered, because the game reads them back ----------- */
+ 
+@@ -40,8 +39,15 @@ void mgs_PPCMfhid0(CPUState* ctx) { mgs_set_guest_gpr(mgs_runtime_from(ctx), 3,
+ void mgs_PPCMthid0(CPUState* ctx) { s_hid0 = mgs_guest_gpr(mgs_runtime_from(ctx), 3); }
+ void mgs_PPCMfhid2(CPUState* ctx) { mgs_set_guest_gpr(mgs_runtime_from(ctx), 3, s_hid2); }
+ void mgs_PPCMthid2(CPUState* ctx) { s_hid2 = mgs_guest_gpr(mgs_runtime_from(ctx), 3); }
+-void mgs_PPCMfmsr(CPUState* ctx)  { mgs_set_guest_gpr(mgs_runtime_from(ctx), 3, s_msr); }
+-void mgs_PPCMtmsr(CPUState* ctx)  { s_msr = mgs_guest_gpr(mgs_runtime_from(ctx), 3); }
++void mgs_PPCMfmsr(CPUState* ctx)
++{
++    mgs_set_guest_gpr(mgs_runtime_from(ctx), 3, mgs_cpu_msr());
++}
++
++void mgs_PPCMtmsr(CPUState* ctx)
++{
++    mgs_cpu_set_msr(mgs_guest_gpr(mgs_runtime_from(ctx), 3));
++}
+ 
+ /* --- cache control: genuinely nothing to do ----------------------------- */
+ 
+diff --git a/runtime/platform/jobs.c b/runtime/platform/jobs.c
+index 8299eb8..e66ebfc 100644
+--- a/runtime/platform/jobs.c
++++ b/runtime/platform/jobs.c
+@@ -31,6 +31,8 @@ unsigned mgs_jobs_hardware_threads(void)
+ {
+ #ifdef _WIN32
+     long n = (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
++#elif defined(__SWITCH__)
++    long n = 4; /* Horizon exposes four Cortex-A57 application cores. */
+ #else
+     long n = sysconf(_SC_NPROCESSORS_ONLN);
+ #endif
+@@ -40,6 +42,11 @@ unsigned mgs_jobs_hardware_threads(void)
+ static void* worker_main(void* arg)
+ {
+     MgsJobPool* p = (MgsJobPool*)arg;
++#ifdef __SWITCH__
++    {   void mgs_nx_pin_this_thread(int core, int prio);
++        mgs_nx_pin_this_thread(2, 0);   /* workers on core 2, priority untouched */
++    }
++#endif
+     for (;;) {
+         MgsJob job;
+ 
+diff --git a/runtime/platform/mmio.c b/runtime/platform/mmio.c
+index 39ea253..38d9470 100644
+--- a/runtime/platform/mmio.c
++++ b/runtime/platform/mmio.c
+@@ -394,6 +394,13 @@ uint32_t mgs_mmio_read(MgsMmio* m, uint32_t addr, unsigned size)
+ {
+     if (addr >= MMIO_BASE && addr < MMIO_END)
+         ++m->read_hist[(addr - MMIO_BASE) / 2u];
++    if (addr >= MMIO_SI && addr < MMIO_EXI) {
++        /* SI channel stride is 0x0C; input data words are at +0x04/+0x08. */
++        unsigned si_off = (addr - MMIO_SI) % 0x0Cu;
++        ++m->si_reads;
++        if (si_off == 0x04u || si_off == 0x08u)
++            ++m->si_data_reads;
++    }
+     uint8_t* p = at(m, addr);
+     uint32_t v = 0u;
+     unsigned i;
+@@ -686,6 +693,7 @@ static int si_reply(MgsMmio* m, unsigned chan, uint8_t cmd, unsigned inlen)
+             buf[0] = (uint8_t)(m->pad_buttons >> 8);
+             buf[1] = (uint8_t)(m->pad_buttons);
+             if (cmd == 0x40u) {
++                buf[1] |= 0x80u;   /* analog-valid bit: real pads always set it; without it the SDK zeroes both sticks */
+                 buf[2] = m->pad_stick_x; buf[3] = m->pad_stick_y;
+                 buf[4] = m->pad_sub_x;   buf[5] = m->pad_sub_y;
+                 buf[6] = m->pad_trig_l;  buf[7] = m->pad_trig_r;
+@@ -704,6 +712,7 @@ static int si_reply(MgsMmio* m, unsigned chan, uint8_t cmd, unsigned inlen)
+ 
+     if (n > inlen) n = inlen;
+     for (i = 0; i < n; ++i) io[i] = buf[i];
++    ++m->si_replies;
+     return 1;
+ }
+ 
+@@ -1229,6 +1238,19 @@ void mgs_mmio_set_pad_analog(MgsMmio* m, uint8_t sx, uint8_t sy,
+     m->pad_trig_l = l;   m->pad_trig_r = r;
+ }
+ 
++void mgs_mmio_report_pad(const MgsMmio* m)
++{
++    if (!m) return;
++    fprintf(stderr,
++            "[pad] SI polls=%llu transfers=%llu replies=%llu reads=%llu data-reads=%llu poll=0x%08X status=0x%08X buttons=0x%04X\n",
++            (unsigned long long)m->si_polls,
++            (unsigned long long)m->si_transfers,
++            (unsigned long long)m->si_replies,
++            (unsigned long long)m->si_reads,
++            (unsigned long long)m->si_data_reads,
++            si_reg(m, SI_POLL), si_reg(m, SI_STATUS), m->pad_buttons);
++}
++
+ uint64_t mgs_mmio_field_count(const MgsMmio* m);
+ uint64_t mgs_mmio_field_count(const MgsMmio* m) { return m->field_count; }
+ 
+diff --git a/runtime/platform/mmio.h b/runtime/platform/mmio.h
+index 34a6992..166efe2 100644
+--- a/runtime/platform/mmio.h
++++ b/runtime/platform/mmio.h
+@@ -156,6 +156,9 @@ typedef struct MgsMmio {
+     unsigned si_trace_cap;
+     uint64_t si_transfers;   /* serial transfers completed */
+     uint64_t si_polls;       /* vblank polls delivered */
++    uint64_t si_replies;     /* controller replies made available */
++    uint64_t si_reads;       /* reads from the serial-interface block */
++    uint64_t si_data_reads;  /* reads from the controller input buffers */
+     uint16_t pad_buttons;    /* what port 1 is holding down now */
+     /* The analog half of the controller's reply, as the SI carries it:
+      * raw bytes, sticks centred on 0x80, triggers from 0. The SDK clamps
+@@ -187,6 +190,8 @@ void     mgs_mmio_set_pad(MgsMmio* m, uint16_t buttons);
+ void     mgs_mmio_set_pad_analog(MgsMmio* m, uint8_t sx, uint8_t sy,
+                                  uint8_t cx, uint8_t cy,
+                                  uint8_t l, uint8_t r);
++/* Periodic controller-path diagnostic, safe to call from the guest thread. */
++void     mgs_mmio_report_pad(const MgsMmio* m);
+ 
+ /* A device's interrupt line, not a latch the host owns.
+  *
+diff --git a/runtime/platform/profile.c b/runtime/platform/profile.c
+index 394d3ab..234628d 100644
+--- a/runtime/platform/profile.c
++++ b/runtime/platform/profile.c
+@@ -13,7 +13,7 @@
+  *
+  * MGS_PROFILE=1 to enable.
+  */
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__SWITCH__)
+ /* The sampling profiler is built on POSIX signals (SIGPROF, ucontext): a
+  * development tool, not part of the game. On Windows it says so. */
+ #include "profile.h"
+@@ -22,7 +22,7 @@
+ void mgs_profile_start(void)
+ {
+     if (getenv("MGS_PROFILE"))
+-        fprintf(stderr, "[profile] not available on Windows\n");
++        fprintf(stderr, "[profile] POSIX sampling unavailable on this platform\n");
+ }
+ void mgs_profile_report(void) {}
+ void mgs_profile_this_thread(void) {}
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 6b5dc85..350808b 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -77,6 +77,10 @@ add_executable(test_mem_shims test_mem_shims.c)
+ target_link_libraries(test_mem_shims PRIVATE mgs_runtime)
+ add_test(NAME mem_shims COMMAND test_mem_shims)
+ 
++add_executable(test_ppc_shims test_ppc_shims.c)
++target_link_libraries(test_ppc_shims PRIVATE mgs_runtime)
++add_test(NAME ppc_shims COMMAND test_ppc_shims)
++
+ add_executable(test_card test_card.c)
+ target_link_libraries(test_card PRIVATE mgs_runtime)
+ add_test(NAME card COMMAND test_card)
+diff --git a/tests/test_ppc_shims.c b/tests/test_ppc_shims.c
+new file mode 100644
+index 0000000..9ab7e8c
+--- /dev/null
++++ b/tests/test_ppc_shims.c
+@@ -0,0 +1,49 @@
++#include "os/os_runtime.h"
++#include "os/patch_table.h"
++
++#include <stdio.h>
++#include <string.h>
++
++static int failures;
++
++#define CHECK(cond) do { \
++    if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++failures; } \
++} while (0)
++
++int main(void)
++{
++    MgsRuntime runtime;
++    uint32_t gpr[32];
++    uint32_t msr = 0x00002030u;
++    CPUState* shim_context = (CPUState*)1;
++
++    memset(&runtime, 0, sizeof runtime);
++    memset(gpr, 0, sizeof gpr);
++    mgs_runtime_set_current(&runtime);
++    mgs_cpu_bind_registers(gpr);
++    mgs_cpu_bind_msr(&msr);
++
++    /* The architectural shims and the interrupt scheduler must see the same
++     * MSR storage used by the recompiled CPU state. */
++    mgs_PPCMfmsr(shim_context);
++    CHECK(gpr[3] == 0x00002030u);
++    gpr[3] = 0x0000A030u;
++    mgs_PPCMtmsr(shim_context);
++    CHECK(msr == 0x0000A030u);
++    CHECK(mgs_cpu_msr() == 0x0000A030u);
++    mgs_PPCMfmsr(shim_context);
++    CHECK(gpr[3] == 0x0000A030u);
++
++    mgs_cpu_unbind();
++    mgs_cpu_bind_registers(gpr);
++    mgs_cpu_set_msr(0x00000030u);
++    mgs_PPCMfmsr(shim_context);
++    CHECK(gpr[3] == 0x00000030u);
++    gpr[3] = 0x00008030u;
++    mgs_PPCMtmsr(shim_context);
++    CHECK(mgs_cpu_msr() == 0x00008030u);
++
++    printf("%s: %d failure%s\n", failures ? "FAIL" : "ok",
++           failures, failures == 1 ? "" : "s");
++    return failures != 0;
++}
