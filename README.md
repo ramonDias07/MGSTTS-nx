@@ -2,9 +2,9 @@
 
 Port homebrew não oficial, **em desenvolvimento**, de **Metal Gear Solid: The Twin Snakes** (GameCube) para Nintendo Switch. O DolRecomp recompila o código PowerPC do jogo para ARM64, o runtime do msg-twinsnakes-recomp reimplementa o SDK do GameCube e o port desenha com Deko3D.
 
-> **Ainda não é jogável.** O NRO inicia, monta os dois discos e roda o código do jogo, mas no Switch o jogo para antes de responder ao controle e não chega a uma imagem utilizável. Não há release: quem quiser acompanhar ou ajudar compila a partir da branch `main`.
+> **Ainda não é jogável.** No teste de 22/11/2026 a build LLVM chegou ao gameplay no Switch físico, com controle funcionando, mas faltam texturas e efeitos (a água não aparece) e o jogo roda a cerca de 42% da velocidade. Não há release: quem quiser acompanhar ou ajudar compila a partir da branch `main`. As correções feitas depois desse teste (GX na GPU, iluminação, menu do port, desempenho) ainda estão sendo testadas e serão trazidas para o repositório.
 
-[Como compilar](docs/build.md) · [Estado e diagnóstico](docs/estado.md) · [Referências](docs/referencias.md) · [English overview](#english-overview)
+[Como compilar](docs/build.md) · [Capturas](#capturas-no-switch) · [Estado e diagnóstico](docs/estado.md) · [Referências](docs/referencias.md) · [English overview](#english-overview)
 
 ## Estado do port
 
@@ -57,6 +57,14 @@ O port ainda não tem menu próprio. O controle segue o mapeamento do GameCube:
 
 Cada execução grava o log em `/switch/MGSTTS/log/MGSTTS.log` (ou `MGSTTS-llvm.log`). Se for testar, mande esse arquivo junto.
 
+## Capturas no Switch
+
+Capturas feitas no Switch físico em 22/11/2026, com a build LLVM de diagnóstico. O jogo já chega ao gameplay e responde ao controle, mas ainda faltam texturas e efeitos.
+
+![Snake na doca, gameplay no Switch](docs/screenshots/gameplay-doca.jpg)
+
+![Snake na passarela durante os créditos de abertura](docs/screenshots/gameplay-passarela.jpg)
+
 ## Contribuições
 
 Ajuda é bem-vinda, principalmente em diagnóstico no console. Ao testar, informe qual NRO usou (C ou LLVM, hash ou data da build), até onde o jogo chegou e anexe o log. Para propor uma correção, explique o que o log mostrava antes e depois. [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues) · [Contribuidores](CONTRIBUTORS.md)
@@ -87,7 +95,7 @@ Veja de onde veio cada parte e o que foi alterado em [Referências](docs/referen
 
 **MGSTTS-nx** is an unofficial, **work-in-progress** Nintendo Switch homebrew port of **Metal Gear Solid: The Twin Snakes** (GameCube, PAL `GGSPA4`). DolRecomp statically recompiles the game's PowerPC code to ARM64, the msg-twinsnakes-recomp runtime reimplements the GameCube SDK, and rendering goes through Deko3D.
 
-**It is not playable yet.** On a physical Switch the NRO mounts both discs, runs the game code, starts Deko3D and audio, and counts about 1,145 frames; then the game gets stuck in its stream-reading loop (`sd_stream_pump`), frames stop, audio goes silent and the controller is no longer polled. Two builds (C backend and LLVM backend) are waiting for a console test. There is no release: build from `main` with your own two PAL discs. Console test reports with the log file (`/switch/MGSTTS/log/`) are welcome, in English or Portuguese. [Build guide in Portuguese](docs/build.md) · [Status](docs/estado.md) · [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues)
+**It is not playable yet.** In the 22/11/2026 test on a physical Switch, the LLVM build reached gameplay with working controls, but textures and effects are missing (no water yet) and it runs at about 42% speed ([screenshots](#capturas-no-switch)). Fixes made after that test (GX on the GPU, lighting, port menu, performance) are still being tested and will be brought to the repository. There is no release: build from `main` with your own two PAL discs. Console test reports with the log file (`/switch/MGSTTS/log/`) are welcome, in English or Portuguese. [Build guide in Portuguese](docs/build.md) · [Status](docs/estado.md) · [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues)
 
 **Original game and legal notice.** *Metal Gear Solid: The Twin Snakes* was developed by **Silicon Knights** with **Konami Computer Entertainment Japan** and published by **Konami**. *Metal Gear* was created by **Hideo Kojima** and belongs to **Konami Digital Entertainment**. This is a non-commercial fan project. It is **not affiliated with or endorsed by** Konami, Silicon Knights or Nintendo. This repository contains no game code or assets, and nothing here derives from leaked source code. You must own the original discs and make your own dump. Rights holders with a concern can open an issue, and the material will be reviewed or removed promptly.
 
