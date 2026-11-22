@@ -67,7 +67,7 @@ Se o projeto interessa a você, deixe uma estrela no GitHub para acompanhar o re
 
 ### Jogo original
 
-- **Metal Gear Solid: The Twin Snakes** (GameCube, 2004) foi desenvolvido pela **Silicon Knights** com a **Konami Computer Entertainment Japan**, em parceria com a **Nintendo**, e publicado pela **Konami**. É o remake de *Metal Gear Solid* (1998).
+- **Metal Gear Solid: The Twin Snakes** (GameCube, 2004) foi desenvolvido pela **Silicon Knights** com a **Konami Computer Entertainment Japan** e publicado pela **Konami**. É o remake de *Metal Gear Solid* (1998).
 - **Metal Gear** foi criado por **Hideo Kojima**. A série pertence à **Konami Digital Entertainment**.
 
 O jogo, os personagens, a arte, a música, as vozes e o design pertencem a essas empresas e às equipes que os criaram. Se você gosta deste port, apoie as versões oficiais.
@@ -89,7 +89,7 @@ Veja de onde veio cada parte e o que foi alterado em [Referências](docs/referen
 
 **It is not playable yet.** On a physical Switch the NRO mounts both discs, runs the game code, starts Deko3D and audio, and counts about 1,145 frames; then the game gets stuck in its stream-reading loop (`sd_stream_pump`), frames stop, audio goes silent and the controller is no longer polled. Two builds (C backend and LLVM backend) are waiting for a console test. There is no release: build from `main` with your own two PAL discs. Console test reports with the log file (`/switch/MGSTTS/log/`) are welcome, in English or Portuguese. [Build guide in Portuguese](docs/build.md) · [Status](docs/estado.md) · [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues)
 
-**Original game and legal notice.** *Metal Gear Solid: The Twin Snakes* was developed by **Silicon Knights** with **Konami Computer Entertainment Japan**, in partnership with **Nintendo**, and published by **Konami**. *Metal Gear* was created by **Hideo Kojima** and belongs to **Konami Digital Entertainment**. This is a non-commercial fan project. It is **not affiliated with or endorsed by** Konami, Silicon Knights or Nintendo. This repository contains no game code or assets, and nothing here derives from leaked source code. You must own the original discs and make your own dump. Rights holders with a concern can open an issue, and the material will be reviewed or removed promptly.
+**Original game and legal notice.** *Metal Gear Solid: The Twin Snakes* was developed by **Silicon Knights** with **Konami Computer Entertainment Japan** and published by **Konami**. *Metal Gear* was created by **Hideo Kojima** and belongs to **Konami Digital Entertainment**. This is a non-commercial fan project. It is **not affiliated with or endorsed by** Konami, Silicon Knights or Nintendo. This repository contains no game code or assets, and nothing here derives from leaked source code. You must own the original discs and make your own dump. Rights holders with a concern can open an issue, and the material will be reviewed or removed promptly.
 
 ## Aviso legal
 
