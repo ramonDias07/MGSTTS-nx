@@ -99,6 +99,12 @@ Veja de onde veio cada parte e o que foi alterado em [Referências](docs/referen
 
 **Original game and legal notice.** *Metal Gear Solid: The Twin Snakes* was developed by **Silicon Knights** with **Konami Computer Entertainment Japan** and published by **Konami**. *Metal Gear* was created by **Hideo Kojima** and belongs to **Konami Digital Entertainment**. This is a non-commercial fan project. It is **not affiliated with or endorsed by** Konami, Silicon Knights or Nintendo. This repository contains no game code or assets, and nothing here derives from leaked source code. You must own the original discs and make your own dump. Rights holders with a concern can open an issue, and the material will be reviewed or removed promptly.
 
+## Apoio / Support
+
+Se você curte o projeto e quiser apoiar / If you enjoy my work and want to support me:
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/houndbrramon)
+
 ## Aviso legal
 
 Este é um projeto de fãs, não oficial e sem fins lucrativos. **Não tem afiliação, patrocínio nem aprovação** da Konami, Silicon Knights ou Nintendo.
