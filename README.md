@@ -6,6 +6,30 @@ Port homebrew não oficial, **em desenvolvimento**, de **Metal Gear Solid: The T
 
 [Como compilar](docs/build.md) · [Capturas](#capturas-no-switch) · [Estado e diagnóstico](docs/estado.md) · [Referências](docs/referencias.md) · [English overview](#english-overview)
 
+## Créditos e referências
+
+**Como eu trabalho:** na verdade sou mais um Dr. Frankenstein. Pego técnicas e partes de vários ports, encaixo e crio o que ainda falta para cada jogo rodar. Os maiores ganhos vêm de quem cria do zero: **ChanseyIsTheBest** (a base renut_nx, por trás de quase todos os ports novos de 360) e **StevensND** (NFSMW-NX, LM-NX, Gears-NX e anos de mods e patches de 60 fps para Switch). Sem eles, quase nada aqui rodaria tão bem, nem chegaria aqui tão rápido. Obrigado! Este port parte da recompilação do Twin Snakes do alphanu1 e roda sobre o backend LMNX-Deko3D do LM-NX do StevensND.
+
+> **How I work:** honestly, I'm more of a Dr. Frankenstein. I take techniques and pieces from many ports, fit them together, and create whatever is still missing for each game to run. The biggest gains come from people who build things from scratch: **ChanseyIsTheBest** (the renut_nx base behind almost all the new 360 ports) and **StevensND** (NFSMW-NX, LM-NX, Gears-NX, and years of Switch mods and 60 fps patches). Without them, almost nothing here would run as well as it does, or get here so fast. Thank you! This port starts from alphanu1's Twin Snakes recomp and runs on the LMNX-Deko3D backend from StevensND's LM-NX.
+
+### Jogo original
+
+- **Metal Gear Solid: The Twin Snakes** (GameCube, 2004) foi desenvolvido pela **Silicon Knights** com a **Konami Computer Entertainment Japan** e publicado pela **Konami**. É o remake de *Metal Gear Solid* (1998).
+- **Metal Gear** foi criado por **Hideo Kojima**. A série pertence à **Konami Digital Entertainment**.
+
+O jogo, os personagens, a arte, a música, as vozes e o design pertencem a essas empresas e às equipes que os criaram. Se você gosta deste port, apoie as versões oficiais.
+
+### Port e ferramentas
+
+- **Ben Templeman (alphanu1)** pela recompilação nativa de The Twin Snakes: recuperação de símbolos, runtime que reimplementa o SDK do GameCube, host e patches do DolRecomp. Este port parte dela. [msg-twinsnakes-recomp](https://github.com/alphanu1/msg-twinsnakes-recomp)
+- **ExpansionPak** e colaboradores pelo recompilador estático e pelos cabeçalhos da ABI da CPU. [DolRecomp](https://github.com/ExpansionPak/DolRecomp) · [ModernGekko](https://github.com/ExpansionPak/ModernGekko)
+- **aharonahdoot** e o **Dolphin Emulator Project** pelo RecompCore, de onde vêm o GXRuntime e a ABI de recompilação estática. [RecompCore](https://github.com/aharonahdoot/RecompCore) · [Dolphin](https://github.com/dolphin-emu/dolphin)
+- **StevensND** e colaboradores pelo LM-NX e pelo backend LMNX-Deko3D, que adapta o plume do banjo-nx e o uam. [lm-nx](https://github.com/StevensND/lm-nx)
+- **renderbag / hedge-dev** pelo plume, **fincs / devkitPro** pelo uam, **colaboradores do Mesa**, **SwitchWaker/SwitchWakerHD** e **Yann Collet** (xxHash), incluídos no LMNX-Deko3D.
+- **devkitPro** pelo devkitA64, libnx e deko3d. [devkitPro](https://devkitpro.org)
+
+Veja de onde veio cada parte e o que foi alterado em [Referências](docs/referencias.md).
+
 ## Estado do port
 
 | Área | Estado |
@@ -70,26 +94,6 @@ Capturas feitas no Switch físico em 22/11/2026, com a build LLVM de diagnóstic
 Ajuda é bem-vinda, principalmente em diagnóstico no console. Ao testar, informe qual NRO usou (C ou LLVM, hash ou data da build), até onde o jogo chegou e anexe o log. Para propor uma correção, explique o que o log mostrava antes e depois. [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues) · [Contribuidores](CONTRIBUTORS.md)
 
 Se o projeto interessa a você, deixe uma estrela no GitHub para acompanhar o repositório.
-
-## Créditos e referências
-
-### Jogo original
-
-- **Metal Gear Solid: The Twin Snakes** (GameCube, 2004) foi desenvolvido pela **Silicon Knights** com a **Konami Computer Entertainment Japan** e publicado pela **Konami**. É o remake de *Metal Gear Solid* (1998).
-- **Metal Gear** foi criado por **Hideo Kojima**. A série pertence à **Konami Digital Entertainment**.
-
-O jogo, os personagens, a arte, a música, as vozes e o design pertencem a essas empresas e às equipes que os criaram. Se você gosta deste port, apoie as versões oficiais.
-
-### Port e ferramentas
-
-- **Ben Templeman (alphanu1)** pela recompilação nativa de The Twin Snakes: recuperação de símbolos, runtime que reimplementa o SDK do GameCube, host e patches do DolRecomp. Este port parte dela. [msg-twinsnakes-recomp](https://github.com/alphanu1/msg-twinsnakes-recomp)
-- **ExpansionPak** e colaboradores pelo recompilador estático e pelos cabeçalhos da ABI da CPU. [DolRecomp](https://github.com/ExpansionPak/DolRecomp) · [ModernGekko](https://github.com/ExpansionPak/ModernGekko)
-- **aharonahdoot** e o **Dolphin Emulator Project** pelo RecompCore, de onde vêm o GXRuntime e a ABI de recompilação estática. [RecompCore](https://github.com/aharonahdoot/RecompCore) · [Dolphin](https://github.com/dolphin-emu/dolphin)
-- **StevensND** e colaboradores pelo LM-NX e pelo backend LMNX-Deko3D, que adapta o plume do banjo-nx e o uam. [lm-nx](https://github.com/StevensND/lm-nx)
-- **renderbag / hedge-dev** pelo plume, **fincs / devkitPro** pelo uam, **colaboradores do Mesa**, **SwitchWaker/SwitchWakerHD** e **Yann Collet** (xxHash), incluídos no LMNX-Deko3D.
-- **devkitPro** pelo devkitA64, libnx e deko3d. [devkitPro](https://devkitpro.org)
-
-Veja de onde veio cada parte e o que foi alterado em [Referências](docs/referencias.md).
 
 ## English overview
 
