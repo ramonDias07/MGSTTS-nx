@@ -51,7 +51,7 @@ Press `+` and `−` together to open the port menu. The boosts only turn on when
 | CPU BOOST | 1785 MHz | 1785 MHz |
 | GPU BOOST | 614 MHz | 768 MHz |
 
-This game depends on the CPU boost: at the base clock, heavy scenes run in slow motion. I wanted it to run at base clocks and kept working on it, but the CPU work is still too much for that.
+This game depends on the CPU boost: at the base clock, heavy scenes run in slow motion. I want it to depend less on high clocks and I will keep trying to optimize it, but I can't promise that: there is still some room, but in my measurements what is left to gain is much less than the heavy scenes would need to run at the base clock.
 
 ## Resolution, clocks and power
 
@@ -79,6 +79,8 @@ This was the first thing I tried, more than once. The short answer: in this game
 **Why the game doesn't use the CPU time left over by a 30 fps limit:** after each step, the game goes to sleep until the next image is due. It doesn't check whether it is behind, and it doesn't work ahead, because the next step needs the buttons you press at that moment. The only way to use that time is to run a second step for each image. That is what "30 full speed" does, and in heavy scenes the second step uses up the time that was saved.
 
 **Why the limit works in cutscenes but not while playing:** cutscenes were made for it. During them the game itself switches to one step for every two screen refreshes, so 25 per second on the European version and 30 on the US one is their normal speed. Gameplay was made for one step per refresh. With the same limit, Snake, the guards and the timers get only half the steps they need each second on the US version, and 60 % on the European one.
+
+**Why not just change the game so it isn't built this way?** Because there is no source code to change. The disc only has the finished program, made for the GameCube's processor. This port translates that program, instruction by instruction, into native Switch code ahead of time, and replaces the console parts around it (graphics, sound, controls, disc) with native versions. So the Switch runs it natively, but it is still the original logic, with the original rules. The "one step per frame" rule isn't a setting in one place: it is spread over a program with more than 20,000 functions, in every speed, timer, animation and collision that assumes it. Changing it means finding and rewriting each of those by hand, without the original names or notes, and one missed spot can break a door, a boss or a cutscene. Single pieces can be rewritten, and that is how the optimizations here were made, but not the whole game's timing.
 
 **What actually limits the game** is mostly the CPU. The heaviest part is one thread running the original game code, but in some places, such as the containers at the start of the US version, the thread that prepares the drawing is close to its limit too. The original code mixes game logic and drawing commands so tightly that splitting them between cores only helped in part, and giving the GPU more work made things slower. What did help was rewriting the expensive pieces as native code one at a time (snow, skinning, curved surfaces, particles) and caching the drawing lists.
 
