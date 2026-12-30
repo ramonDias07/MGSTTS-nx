@@ -1,123 +1,139 @@
-# MGSTTS-nx — Metal Gear Solid: The Twin Snakes para Nintendo Switch
+# MGSTTS-nx
 
-Port homebrew não oficial, **em desenvolvimento**, de **Metal Gear Solid: The Twin Snakes** (GameCube) para Nintendo Switch. O DolRecomp recompila o código PowerPC do jogo para ARM64, o runtime do msg-twinsnakes-recomp reimplementa o SDK do GameCube e o port desenha com Deko3D.
+Unofficial Nintendo Switch homebrew port of **Metal Gear Solid: The Twin Snakes** (GameCube), European (`GGSPA4`) and US (`GGSEA4`) versions.
 
-> **Ainda não é jogável.** No teste de 22/11/2026 a build LLVM chegou ao gameplay no Switch físico, com controle funcionando, mas faltam texturas e efeitos (a água não aparece) e o jogo roda a cerca de 42% da velocidade. Não há release: quem quiser acompanhar ou ajudar compila a partir da branch `main`. As correções feitas depois desse teste (GX na GPU, iluminação, menu do port, desempenho) ainda estão sendo testadas e serão trazidas para o repositório.
+It is not an emulator. DolRecomp statically recompiles the game's PowerPC code to ARM64, the msg-twinsnakes-recomp runtime replaces the GameCube SDK, and everything is drawn natively with Deko3D.
 
-[Como compilar](docs/build.md) · [Capturas](#capturas-no-switch) · [Estado e diagnóstico](docs/estado.md) · [Referências](docs/referencias.md) · [English overview](#english-overview)
+**[Download the latest release](https://github.com/ramonDias07/MGSTTS-nx/releases/latest)** · [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues) · [Build guide](docs/build.md)
 
-## Créditos e referências
-
-**Como eu trabalho:** na verdade sou mais um Dr. Frankenstein. Pego técnicas e partes de vários ports, encaixo e crio o que ainda falta para cada jogo rodar. Os maiores ganhos vêm de quem cria do zero: **ChanseyIsTheBest** (a base renut_nx, por trás de quase todos os ports novos de 360) e **StevensND** (NFSMW-NX, LM-NX, Gears-NX e anos de mods e patches de 60 fps para Switch). Sem eles, quase nada aqui rodaria tão bem, nem chegaria aqui tão rápido. Obrigado! Este port parte da recompilação do Twin Snakes do alphanu1 e roda sobre o backend LMNX-Deko3D do LM-NX do StevensND.
-
-> **How I work:** honestly, I'm more of a Dr. Frankenstein. I take techniques and pieces from many ports, fit them together, and create whatever is still missing for each game to run. The biggest gains come from people who build things from scratch: **ChanseyIsTheBest** (the renut_nx base behind almost all the new 360 ports) and **StevensND** (NFSMW-NX, LM-NX, Gears-NX, and years of Switch mods and 60 fps patches). Without them, almost nothing here would run as well as it does, or get here so fast. Thank you! This port starts from alphanu1's Twin Snakes recomp and runs on the LMNX-Deko3D backend from StevensND's LM-NX.
-
-### Jogo original
-
-- **Metal Gear Solid: The Twin Snakes** (GameCube, 2004) foi desenvolvido pela **Silicon Knights** com a **Konami Computer Entertainment Japan** e publicado pela **Konami**. É o remake de *Metal Gear Solid* (1998).
-- **Metal Gear** foi criado por **Hideo Kojima**. A série pertence à **Konami Digital Entertainment**.
-
-O jogo, os personagens, a arte, a música, as vozes e o design pertencem a essas empresas e às equipes que os criaram. Se você gosta deste port, apoie as versões oficiais.
-
-### Port e ferramentas
-
-- **Ben Templeman (alphanu1)** pela recompilação nativa de The Twin Snakes: recuperação de símbolos, runtime que reimplementa o SDK do GameCube, host e patches do DolRecomp. Este port parte dela. [msg-twinsnakes-recomp](https://github.com/alphanu1/msg-twinsnakes-recomp)
-- **ExpansionPak** e colaboradores pelo recompilador estático e pelos cabeçalhos da ABI da CPU. [DolRecomp](https://github.com/ExpansionPak/DolRecomp) · [ModernGekko](https://github.com/ExpansionPak/ModernGekko)
-- **aharonahdoot** e o **Dolphin Emulator Project** pelo RecompCore, de onde vêm o GXRuntime e a ABI de recompilação estática. [RecompCore](https://github.com/aharonahdoot/RecompCore) · [Dolphin](https://github.com/dolphin-emu/dolphin)
-- **StevensND** e colaboradores pelo LM-NX e pelo backend LMNX-Deko3D, que adapta o plume do banjo-nx e o uam. [lm-nx](https://github.com/StevensND/lm-nx)
-- **renderbag / hedge-dev** pelo plume, **fincs / devkitPro** pelo uam, **colaboradores do Mesa**, **SwitchWaker/SwitchWakerHD** e **Yann Collet** (xxHash), incluídos no LMNX-Deko3D.
-- **devkitPro** pelo devkitA64, libnx e deko3d. [devkitPro](https://devkitpro.org)
-
-Veja de onde veio cada parte e o que foi alterado em [Referências](docs/referencias.md).
-
-## Estado do port
-
-| Área | Estado |
+| | |
 | --- | --- |
-| Switch físico | Testado em várias builds de diagnóstico até 05/11/2026. O NRO monta `disc1` e `disc2`, carrega `main.dol` e o módulo `mgso_pal.rel` embutido, inicia Deko3D e o áudio, e conta quadros até cerca de 1.145. Depois disso o jogo fica preso num laço da leitura de stream (`sd_stream_pump`), os quadros param, o mixer só envia silêncio e o jogo não consulta mais o controle. A imagem que aparece é quase toda escura. |
-| Builds atuais | Duas variantes aguardam teste no console: **C** (`MGSTTS.nro`, gerado pelo backend C do DolRecomp, com log em anel e threads redistribuídas entre os núcleos) e **LLVM** (`MGSTTS-llvm.nro`, código nativo AArch64 gerado pelo backend LLVM). Nenhuma das duas foi validada. |
-| Emuladores | O Eden não serviu de referência: fechou ao carregar o NRO ou ficou em quadro preto. Só o console conta. |
-| Próximos passos | Corrigir o laço de `sd_stream_pump` e a simulação AX do áudio; depois validar cenas, controles, saves, som e a troca de disco. |
+| ![Title screen](docs/screenshots/title.jpg) | ![Snake at the dock](docs/screenshots/dock.jpg) |
+| ![Tank hangar](docs/screenshots/hangar.jpg) | ![Snake reflected in a mirror](docs/screenshots/mirror.jpg) |
 
-O histórico das tentativas e o que cada log mostrou está em [Estado e diagnóstico](docs/estado.md).
+![The port menu](docs/screenshots/menu.jpg)
 
-## O que você precisa
+*Captured on a real Switch.*
 
-- Os **dois discos PAL** (`GGSPA4`) de um exemplar seu. Discos de GameCube não são lidos por drive de PC; o dump é feito num Wii com CleanRip.
-- Os executáveis precisam bater com estes hashes (iguais nos dois discos):
+## Status
 
-| Arquivo | SHA-1 | SHA-256 |
-| --- | --- | --- |
-| `sys/main.dol` | `124bca49886033df5053d3be1f8748a218ddf60f` | `41dc43d78ff045ddc9f1f9c22394ff8ebb9bfc403c7b7a5c47251ef0fe72d0db` |
-| `files/shared/mgso_pal.rel` | `99910b99144cf1c1cf7f8a2183b6ca5e595f65d4` | `1fef55de3a3a522b258055a54a20abca4dd214f4a46bb57fe30d3c813ccc9b1f` |
+The European version was played from start to finish on a real Switch. The US version runs too, with less testing. Most of the game runs at full speed with the CPU boost; the heaviest scenes still drop. See [Known issues](#known-issues).
 
-- Nintendo Switch com acesso ao Homebrew Menu em modo aplicativo e um cartão SD com cerca de 3 GB livres.
-- Python 3, Git, CMake, Ninja, devkitPro e o DolRecomp compilado, conforme o [guia de build](docs/build.md).
+## Install
 
-As versões USA (`GGSEA4`) e japonesa (`GGSJA4`) ainda não funcionam: todos os endereços do projeto pertencem à build PAL.
+1. Copy the `switch` folder from `mgstts-nx-v1.0.0.zip` to the root of your SD card. It has both versions; you can delete the folder of the one you don't use (`MGSTTS` = European, `MGSTTS-USA` = US).
+2. On a Windows PC, run `MGSTTS-Setup.exe` from `mgstts-nx-installer-v1.0.0.zip` and choose your own disc 1 and disc 2 images (ISO/GCM, RVZ, NKit or CISO; not zipped). It finds out by itself whether they are European (`GGSPA4`) or US (`GGSEA4`).
+3. Wait for **"DONE! You can close this window."** A bar shows the step, the percentage and the time. It took about 1 minute on our PC.
+4. Copy the generated `switch` folder to the SD card too, merging it with the first one.
+5. Start the game in application mode (hold `R` while opening a game to get the Homebrew Menu, or use a forwarder). Applet mode does not have enough memory.
 
-## O que há no código
+## Controls
 
-| Pasta | Conteúdo |
-| --- | --- |
-| `app/switch/` | Projeto CMake do NRO e os adaptadores do Horizon: vídeo e controle com libnx, áudio com audren, GPU Deko3D para a interface `mgs_gpu`, módulo DOL+REL ligado estaticamente e compatibilidade de threads. |
-| `patches/` | Alterações sobre versões fixas do msg-twinsnakes-recomp (runtime, host, log, perfil, shaders GX para Deko3D) e do LMNX-Deko3D (modo off-screen, correções de TLS e de swapchain). |
-| `tools/` | Busca e preparo das dependências, extração do disco, geração do código com o DolRecomp, preparo de bibliotecas RELRO e montagem da pasta do SD. |
-| `docs/` | Guia de compilação, estado do port e referências. |
-
-## No Switch
-
-O port ainda não tem menu próprio. O controle segue o mapeamento do GameCube:
-
-| Switch | GameCube |
+| Switch | Game |
 | --- | --- |
 | `A` `B` `X` `Y` | `A` `B` `X` `Y` |
-| `+` | `Start` |
-| `−` | `Z` |
-| Analógico esquerdo e direito | Analógico e C-stick |
-| `L` / `R` | Gatilhos pressionados até o fim (com clique) |
-| `ZL` / `ZR` | Gatilhos pela metade |
-| Direcional | Direcional |
+| `+` | Start (pause, skip cutscenes) |
+| `−` | Codec |
+| `R` | `Z` (first person) |
+| `ZL` / `ZR` | `L` / `R` |
+| `L` / `L3` | `L` / `R` pressed lightly |
+| D-pad and sticks | D-pad and sticks |
+| `+` and `−` together | Port menu |
 
-Cada execução grava o log em `/switch/MGSTTS/log/MGSTTS.log` (ou `MGSTTS-llvm.log`). Se for testar, mande esse arquivo junto.
+Every button can be changed in the menu, tab CONTROLS.
 
-## Capturas no Switch
+## ⚡ Want more performance? Use the auto boost
 
-Capturas feitas no Switch físico em 22/11/2026, com a build LLVM de diagnóstico. O jogo já chega ao gameplay e responde ao controle, mas ainda faltam texturas e efeitos.
+Press `+` and `−` together to open the port menu. The boosts only turn on when the game is heavy, then turn off by themselves.
 
-![Snake na doca, gameplay no Switch](docs/screenshots/gameplay-doca.jpg)
+| Option | Default | Up to |
+| --- | --- | --- |
+| CPU BOOST | 1785 MHz | 1785 MHz |
+| GPU BOOST | 614 MHz | 768 MHz |
 
-![Snake na passarela durante os créditos de abertura](docs/screenshots/gameplay-passarela.jpg)
+This game depends on the CPU boost: at the base clock, heavy scenes run in slow motion. I wanted it to run at base clocks and kept working on it, but the CPU work is still too much for that.
 
-## Contribuições
+## Resolution, clocks and power
 
-Ajuda é bem-vinda, principalmente em diagnóstico no console. Ao testar, informe qual NRO usou (C ou LLVM, hash ou data da build), até onde o jogo chegou e anexe o log. Para propor uma correção, explique o que o log mostrava antes e depois. [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues) · [Contribuidores](CONTRIBUTORS.md)
+- **Resolution:** the game draws its scene at 512x448, as on the GameCube. There is no dynamic resolution. The output is 528 lines in handheld and 480 docked, with FSR1; both can be changed in the menu.
+- **Clocks:** the port does not lock the system's clocks. In handheld, OFFICIAL GPU BOOST and BOOST WITH RAM 1600 (both on by default) use the console's official GPU 460 MHz + RAM 1600 MHz mode; docked they do nothing.
+- **CPU BOOST:** turns on when the game's steps start running late or a core is full, and turns off when the normal clock is enough again. In heavy scenes it stays on most of the time.
+- **GPU BOOST:** turns on only when the GPU load reaches about 85 %.
+- **Power draw (my own tests, handheld):** about 2.9 to 3.7 W, even with the CPU boost on most of the time. This may not hold for the whole game.
 
-Se o projeto interessa a você, deixe uma estrela no GitHub para acompanhar o repositório.
+## Why isn't it simply locked to 30 fps?
 
-## English overview
+This was the first thing I tried, more than once. The short answer: in this game it does not save any work.
 
-**MGSTTS-nx** is an unofficial, **work-in-progress** Nintendo Switch homebrew port of **Metal Gear Solid: The Twin Snakes** (GameCube, PAL `GGSPA4`). DolRecomp statically recompiles the game's PowerPC code to ARM64, the msg-twinsnakes-recomp runtime reimplements the GameCube SDK, and rendering goes through Deko3D.
+**The game has no clock of its own.** Most later games measure how much time passed and move everything by that amount, so 30 or 60 images per second play at the same speed. The Twin Snakes doesn't: it moves one fixed step at a time, and everything (animation, enemies, collisions, controls, timers) was written for one step per frame. Full speed is 50 steps per second on the European version and 60 on the US one. That is also the ceiling: more steps would just make the game run too fast.
 
-**It is not playable yet.** In the 22/11/2026 test on a physical Switch, the LLVM build reached gameplay with working controls, but textures and effects are missing (no water yet) and it runs at about 42% speed ([screenshots](#capturas-no-switch)). Fixes made after that test (GX on the GPU, lighting, port menu, performance) are still being tested and will be brought to the repository. There is no release: build from `main` with your own two PAL discs. Console test reports with the log file (`/switch/MGSTTS/log/`) are welcome, in English or Portuguese. [Build guide in Portuguese](docs/build.md) · [Status](docs/estado.md) · [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues)
+| What I tried | What happened |
+| --- | --- |
+| Plain 30 fps limit | The game runs at about half speed: fewer steps, so everything moves in slow motion. Some CPU time is left over, but the game cannot use it to catch up. |
+| "30 full speed": 2 game steps for each image | Correct speed, and it is still in the menu. But in heavy scenes it costs the same as unlocked. |
+| Skipping more images than the game does | With the CPU limited to 1224 MHz, the scenery dropped to about 11 images per second and the game still ran at 85-88 % speed. Removed. |
+| Telling the game the console is faster than it is | Not possible: the game never asks. |
 
-**Original game and legal notice.** *Metal Gear Solid: The Twin Snakes* was developed by **Silicon Knights** with **Konami Computer Entertainment Japan** and published by **Konami**. *Metal Gear* was created by **Hideo Kojima** and belongs to **Konami Digital Entertainment**. This is a non-commercial fan project. It is **not affiliated with or endorsed by** Konami, Silicon Knights or Nintendo. This repository contains no game code or assets, and nothing here derives from leaked source code. You must own the original discs and make your own dump. Rights holders with a concern can open an issue, and the material will be reviewed or removed promptly.
+**Why "30 full speed" saves nothing in heavy scenes:** the game already has its own frame skip. When a step runs late, it does not redraw the 3D scene for the next image. So in a heavy scene it is already doing 2 steps and 1 drawing, which is exactly what a 30 fps mode would do. This is also why the FPS counter can show 50 while the scenery itself is only being redrawn 25 times per second.
 
-## Apoio / Support
+**What actually limits the game** is the CPU, mostly one thread running the original game code. The original code mixes game logic and drawing commands so tightly that splitting them between cores only helped in part, and giving the GPU more work made things slower. What did help was rewriting the expensive pieces as native code one at a time (snow, skinning, curved surfaces, particles), and that is where the remaining work is.
 
-Se você curte o projeto e quiser apoiar / If you enjoy my work and want to support me:
+**When the console can't keep up, the game slows down instead of dropping images.** Each step costs about the same on both versions, but the European one needs only 50 per second: at 45 fps it runs at 90 % speed, while the US version runs at 75 %. The US version looks smoother when it holds 60; the European one stays closer to full speed in heavy scenes.
+
+## Known issues
+
+- For one frame, the screen can show a plain green color when you enter the Underground Base. It is harmless; I haven't fixed it yet.
+- Heavy scenes still drop below full speed: chaff grenades with several soldiers close by, some explosions, and a few cutscenes with many effects (the ravens in the Raven fight, for example).
+- Heavy scenes need the CPU boost (on by default). At the base clock they run in slow motion.
+- The US version has less room to spare, because it needs 60 steps per second instead of 50. It has also been tested much less than the European one.
+- Rarely, a surface can blink for a moment.
+- One of the mirrors in the Psycho Mantis room does not reflect correctly.
+- The Japanese version is not supported.
+
+## Found a bug?
+
+Bugs are expected in a first release. If you find one, please open an [issue](https://github.com/ramonDias07/MGSTTS-nx/issues):
+
+1. Open the port menu (`+` and `−` together), tab **LOGS AND DIAGNOSTICS**, and turn the log on. Restart the game.
+2. Make the problem happen again. If it is a visual problem, also turn the frame capture on in the same tab and press `L3 + R3` when it is on screen.
+3. Attach the newest file from `log/`, your `config/MGSTTS.toml` and, if there is one, the console's crash report from `/atmosphere/crash_reports/`. Say which version you use (European or US) and where in the game it happened.
+4. Turn the log off again: it costs some performance.
+
+## What is in the code
+
+| Folder | Contents |
+| --- | --- |
+| `app/switch/` | CMake project of the NRO and the Horizon side: Deko3D GPU backend, shader generator, port menu, clocks, audio, input and video. |
+| `app/gxruntime/` | The CPU runtime file changed for this port. |
+| `patches/` | Changes over pinned versions of msg-twinsnakes-recomp, DolRecomp (LLVM backend) and LMNX-Deko3D. |
+| `tools/` | Fetch the dependencies, extract the discs, generate the game code, convert the port to the US version and build. |
+| `installer/` | The Windows installer. |
+| `docs/` | Build guide and references. |
+
+## Credits
+
+- **[msg-twinsnakes-recomp](https://github.com/alphanu1/msg-twinsnakes-recomp)** by Ben Templeman (alphanu1): the base of this port. Symbols, the runtime that replaces the GameCube SDK, and the host.
+- **[DolRecomp](https://github.com/ExpansionPak/DolRecomp)** and **[ModernGekko](https://github.com/ExpansionPak/ModernGekko)** by ExpansionPak and contributors: the static recompiler and its CPU headers.
+- **[RecompCore](https://github.com/aharonahdoot/RecompCore)** by aharonahdoot, derived from **[Dolphin](https://github.com/dolphin-emu/dolphin)**: the CPU runtime.
+- **[lm-nx](https://github.com/StevensND/lm-nx)** by StevensND and contributors: the LMNX-Deko3D backend and a reference for GX on Deko3D. It includes plume, uam, parts of Mesa and xxHash.
+- **[SaltyNX](https://github.com/masagrator/SaltyNX)**, **Status Monitor Overlay** and **ReverseNX-RT** by masagrator: references for reporting FPS and resolution to the console overlays.
+- **[devkitPro](https://devkitpro.org)**: devkitA64, libnx and deko3d. **[zstd](https://github.com/facebook/zstd)**: used by the installer to read RVZ images.
+- Icon art by **SirYodaJedi** on [SteamGridDB](https://www.steamgriddb.com/grid/137009).
+
+See [References](docs/references.md) and [Contributors](CONTRIBUTORS.md).
+
+## Support
+
+If you enjoy my work and want to support me:
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/houndbrramon)
 
-## Aviso legal
+## Legal notice
 
-Este é um projeto de fãs, não oficial e sem fins lucrativos. **Não tem afiliação, patrocínio nem aprovação** da Konami, Silicon Knights ou Nintendo.
+*Metal Gear Solid: The Twin Snakes* was developed by **Silicon Knights** with **Konami Computer Entertainment Japan** and published by **Konami**. *Metal Gear* was created by **Hideo Kojima** and belongs to **Konami Digital Entertainment**. This is a non-commercial fan project, **not affiliated with or endorsed by** Konami, Silicon Knights or Nintendo. No disc image, game data, texture, audio or video is distributed here, and nothing derives from leaked source code. You need your own original discs. Rights holders with a concern can open an issue, and the material will be reviewed or removed promptly.
 
-- *Metal Gear*, *Metal Gear Solid* e *The Twin Snakes* são marcas e obras protegidas da Konami Digital Entertainment. *Nintendo*, *GameCube* e *Nintendo Switch* são marcas da Nintendo. Os nomes aparecem aqui só para indicar compatibilidade.
-- Este repositório **não distribui** o jogo, seus executáveis (`main.dol`, `.rel`), arquivos de dados, áudio, vídeo, texturas, código recompilado nem chaves. Para compilar, é preciso um disco original adquirido legalmente e um dump feito pela própria pessoa. Não peça nem compartilhe ISOs ou NROs que contenham código do jogo.
-- Como no projeto de origem, **nada aqui vem de código-fonte vazado**. O trabalho parte da análise do binário de GameCube e de bibliotecas públicas.
-- Titulares de direitos com alguma objeção podem abrir uma [issue](https://github.com/ramonDias07/MGSTTS-nx/issues). O material será revisto ou removido prontamente.
+Please don't ask for or share disc images.
 
-## Licenças
+## Licenses
 
-O código deste port segue a GPL-3.0. As dependências mantêm suas licenças: DolRecomp e ModernGekko (GPL-3.0), RecompCore/Dolphin (GPL-2.0-or-later e outras, por arquivo), LM-NX (MIT, cópia em [`licenses/`](licenses/)), plume (MIT), uam (zlib), Mesa (MIT) e xxHash (BSD-2-Clause). O msg-twinsnakes-recomp declara a GPL-3.0 no seu `THIRD_PARTY.md`, mas não publica arquivo de licença; veja a observação em [Referências](docs/referencias.md#licenças). A GPL-3.0 vale apenas para o código deste repositório e não cobre o jogo original nem os dados extraídos dele. O dump, os executáveis do jogo, o código gerado, os NROs e os saves ficam no computador de quem compila.
+The code of this port is GPL-3.0. Dependencies keep their own licenses: DolRecomp and ModernGekko (GPL-3.0), RecompCore/Dolphin (GPL-2.0-or-later and others, per file), LM-NX (MIT, copy in [`licenses/`](licenses/)), plume (MIT), uam (zlib), Mesa (MIT), xxHash and zstd (BSD). msg-twinsnakes-recomp declares GPL-3.0 in its `THIRD_PARTY.md`; see [References](docs/references.md#licenses). The GPL-3.0 covers only the code of this repository, not the original game or data extracted from it.

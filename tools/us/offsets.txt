@@ -1,0 +1,8 @@
+mod_ + 0x4B6678u - 0x24AD8u => mod_ + 0x490000u
+#define HEAP_TABLE_IN_IMAGE 0x4B6678u => #define HEAP_TABLE_IN_IMAGE 0x4EFE38u
+#define TASK_MASK_OFF    0x23A38u => #define TASK_MASK_OFF    0x5ED98u
+s_engine_bss + 0x23A38u => s_engine_bss + 0x5ED98u
+#define MOVIE_CTX_PTR   0x55EA4u => #define MOVIE_CTX_PTR   0x36D24u
+#define MOVIE_NODE_PTR  0x55EA8u => #define MOVIE_NODE_PTR  0x36D28u
+s_engine_bss + 0x55EA4u => s_engine_bss + 0x36D24u
+s_engine_bss + 0x55EA8u => s_engine_bss + 0x36D28u

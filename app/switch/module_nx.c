@@ -6,6 +6,9 @@ extern const StaticRecompModuleDesc* staticrecomp_get_module(void);
 extern void mgs_dispatch_set_patch_hook(int (*hook)(CPUState*, u32));
 extern void mgs_dispatch_set_patch_query(int (*query)(u32));
 extern void mgs_dispatch_set_vmem(u8* base);
+extern void mgs_dispatch_set_patch_inline(int (*fn)(CPUState*, u32));   /* fase39b D1 */
+extern void mgs_dispatch_set_rfi_hooks(int (*irq_line)(void), const volatile int* idle_busy);   /* D2 */
+extern void mgs_dispatch_set_owed_hook(int (*fn)(void*));   /* fase46 f46_strict */
 extern unsigned long mgs_dispatch_patched_calls(void);
 extern unsigned long long mgs_dispatch_fpu_switches;
 extern u32 dolrecomp_msr_ee_exit_wanted;
@@ -30,6 +33,9 @@ void* mgs_nx_module_symbol(void* handle, const char* name) {
     FUNCTION(mgs_dispatch_set_patch_hook);
     FUNCTION(mgs_dispatch_set_patch_query);
     FUNCTION(mgs_dispatch_set_vmem);
+    FUNCTION(mgs_dispatch_set_patch_inline);
+    FUNCTION(mgs_dispatch_set_rfi_hooks);
+    FUNCTION(mgs_dispatch_set_owed_hook);
     FUNCTION(mgs_dispatch_patched_calls);
     VARIABLE(mgs_dispatch_fpu_switches);
     VARIABLE(dolrecomp_msr_ee_exit_wanted);

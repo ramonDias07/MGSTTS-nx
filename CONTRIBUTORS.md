@@ -1,12 +1,7 @@
-# Contribuidores
+# Contributors
 
-- **Ramon (ramonDias07)** — manutenção do projeto e testes em Switch físico.
-- **OpenAI Codex** — implementação e depuração do port, ferramentas de compilação e diagnóstico, em colaboração com Ramon.
-- **Claude (Anthropic)** — modelos Claude Opus, Sonnet e Haiku, via Claude Code: implementação, depuração e documentação, em colaboração com Ramon.
+- **Ramon (ramonDias07)**: project maintenance and all testing on a real Switch.
+- **OpenAI Codex**: implementation and debugging of the port, build and diagnostic tools, together with Ramon.
+- **Claude (Anthropic)**: Claude Opus, Sonnet and Haiku models, through Claude Code: implementation, debugging and documentation, together with Ramon.
 
-## Projetos cujo trabalho foi usado
-
-As contribuições dos projetos usados como base estão em [Referências](docs/referencias.md). Em especial:
-
-- **msg-twinsnakes-recomp (Ben Templeman, alphanu1)** — recuperação de símbolos, runtime do SDK do GameCube, host e patches do DolRecomp. Este port é uma adaptação dele para o Switch.
-- **LM-NX (StevensND)** — backend LMNX-Deko3D e referência de GX em Deko3D.
+The projects this port is built on are listed in [References](docs/references.md).

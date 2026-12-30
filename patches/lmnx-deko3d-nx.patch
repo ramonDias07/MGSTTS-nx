@@ -35,10 +35,84 @@ index db42c9c..b97eda8 100644
  target_compile_definitions(lmnx_deko3d PRIVATE LMNX_SHADER_BUILD_ID="${_shader_id}")
  add_library(LMNX::Deko3D ALIAS lmnx_deko3d)
 diff --git a/LMNX-Deko3D/include/lmnx/native_gfx.hpp b/LMNX-Deko3D/include/lmnx/native_gfx.hpp
-index a21446a..0611e04 100644
+index a21446a..4225292 100644
 --- a/LMNX-Deko3D/include/lmnx/native_gfx.hpp
 +++ b/LMNX-Deko3D/include/lmnx/native_gfx.hpp
-@@ -80,7 +80,9 @@ class Contexto {
+@@ -27,6 +27,8 @@ struct Pipeline : Recurso<plume::RenderPipeline> {
+     std::unique_ptr<plume::RenderShader> vertice, fragmento;
+     uint32_t texturasVertice = 0, texturasFragmento = 0;
+     uint32_t uniformes = 0, almacenamiento = 0;
++    // Twin Snakes Fase 20: bit s = the pipeline fetches vertex attributes from input slot s (a Dibujo must bind it).
++    uint32_t ranurasVertice = 0;
+     uint32_t colores = 0, muestras = 1;
+     std::array<plume::RenderFormat, 8> formatos{};
+     plume::RenderFormat formatoProfundidad = plume::RenderFormat::UNKNOWN;
+@@ -42,11 +44,32 @@ struct SolicitudPipeline {
+     // Explicit GLSL; reflect these masks in plume metadata.
+     uint32_t uboVertice = 0, ssboVertice = 0, uboFragmento = 0, ssboFragmento = 0;
+     uint32_t texturasVertice = 0, texturasFragmento = 0;
++    // Ritmo: true = a caller blocks on this compile (.get()); it goes to the FRONT of the worker queue.
++    bool prioridad = false;
++    // Fase 33: true = build the pipeline on the CALLING thread (not in the worker's queue, where it could wait behind a
++    // cold compile). Only for a caller that blocks on the result (.get()). The device is thread-safe by its own mutexes.
++    bool enLinea = false;
+ };
+ struct EnlaceBuffer { RefBuffer buffer; uint32_t slot = 0; uint64_t offset = 0; uint32_t bytes = 0; };
++// Twin Snakes Fase 122: the buffer lists of a Dibujo without a heap allocation per draw (std::vector made up to six
++// malloc/free pairs per draw: 31.5k draws per 5 s in the heaviest scenes). The callers bind at most 4 per list.
++template <class T, size_t N> struct VecCorta {
++    std::array<T, N> e{};
++    uint32_t n = 0;
++    void push_back(T v) { if (n >= N) __builtin_trap(); e[n++] = std::move(v); }
++    T* begin() { return e.data(); }
++    T* end() { return e.data() + n; }
++    const T* begin() const { return e.data(); }
++    const T* end() const { return e.data() + n; }
++    size_t size() const { return n; }
++    bool empty() const { return n == 0; }
++    void clear() { for (uint32_t i = 0; i < n; ++i) e[i] = T{}; n = 0; }
++    T& operator[](size_t i) { return e[i]; }
++    const T& operator[](size_t i) const { return e[i]; }
++};
+ struct Dibujo {
+     RefPipeline pipeline;
+-    std::vector<EnlaceBuffer> uniformes, almacenamiento;
++    VecCorta<EnlaceBuffer, 6> uniformes, almacenamiento;   // Fase 122 (was std::vector)
+     RefBuffer indices;
+     uint32_t offsetIndices = 0, cantidad = 0, instancias = 1;
+     int32_t baseVertice = 0;
+@@ -54,6 +77,21 @@ struct Dibujo {
+     uint32_t bytesInmediatos = 0;
+     std::array<float, 4> colorMezcla{};
+     std::array<Muestreo, 8> texturas;
++    // Twin Snakes Fase 20: real vertex buffers (hardware vertex fetch). `slot` is the pipeline's input slot, `offset`
++    // the first vertex's byte, `bytes` the size bound. Empty for the vertex-pulling pipelines.
++    VecCorta<EnlaceBuffer, 4> vertices;   // Fase 122 (was std::vector)
++    // Twin Snakes Fase 21 (config/replay_stats, diagnostic): GPU pipeline counters reported around this draw with
++    // dkCmdBufReportCounter. Bit k of `mascaraInforme` = DkCounter k; each report is 16 bytes (value, timestamp),
++    // written in ascending counter order into `informe` at `offsetInforme`: first the set taken right BEFORE the draw
++    // call (when `informeAntes`), then the set taken right AFTER it (when `informeDespues`). Nothing is recorded, and
++    // the command stream is unchanged, when `informe` is empty.
++    RefBuffer informe;
++    uint64_t offsetInforme = 0;
++    uint32_t mascaraInforme = 0;
++    bool informeAntes = false, informeDespues = false;
++    // Fase 21b: nothing is drawn; only the `informeDespues` set is reported at this point of the pass (it closes a
++    // measured group before a draw that is not part of it, or at the end of the frame). No pipeline is needed.
++    bool soloInforme = false;
+ };
+ struct Scissor { int32_t x = 0, y = 0, ancho = 0, alto = 0; };
+ using Comando = std::variant<plume::RenderViewport, Scissor, Dibujo>;
+@@ -74,13 +112,17 @@ struct CargaBuffer { RefBuffer destino; uint64_t offset = 0; std::vector<uint8_t
+ // queue.
+ struct OperacionNativa { std::function<void(plume::RenderCommandList&)> codificar; };
+ using Operacion = std::variant<Paso, Copia, Lectura, CargaBuffer, OperacionNativa>;
+-struct Paquete { std::vector<Operacion> operaciones; RefTextura presentar; };
++// `estirar` (Twin Snakes, 22/11/2026): fill the whole window instead of the aspect-fit letterbox, as the libnx
++// framebuffer presenter it replaces did with the 4:3 picture.
++struct Paquete { std::vector<Operacion> operaciones; RefTextura presentar; bool estirar = false; float proporcion = 0.f; /* FASE 194: > 0 = picture shape (4:3), bars on the sides */ };
+ 
+ class Contexto {
      struct Impl;
      std::unique_ptr<Impl> impl;
  public:
@@ -49,11 +123,171 @@ index a21446a..0611e04 100644
      ~Contexto();
      Contexto(const Contexto&) = delete;
      Contexto& operator=(const Contexto&) = delete;
+diff --git a/LMNX-Deko3D/include/lmnx/shader_source.hpp b/LMNX-Deko3D/include/lmnx/shader_source.hpp
+index 8ba1a64..1e9fa5b 100644
+--- a/LMNX-Deko3D/include/lmnx/shader_source.hpp
++++ b/LMNX-Deko3D/include/lmnx/shader_source.hpp
+@@ -4,13 +4,17 @@
+ #include <stdexcept>
+ #include <string>
+ namespace lmnx {
+-inline std::string prepararGLSL(std::string fuente, uint32_t ubo, uint32_t ssbo) {
++// `vin` (Twin Snakes Fase 20): the locations of the vertex attributes a vertex shader reads, in its attribute order
++// ("0,1,2"), for shaders fed by real vertex buffers; empty for vertex pulling and for the other stages.
++inline std::string prepararGLSL(std::string fuente, uint32_t ubo, uint32_t ssbo, const std::string& vin = {}) {
+     const size_t nl = fuente.find('\n');
+     if (fuente.size() > 4 * 1024 * 1024 || fuente.find('\0') != std::string::npos ||
+         !fuente.starts_with("#version ") || nl == std::string::npos || fuente.find("// banjo-dk") != std::string::npos ||
+-        (ubo & ~0xffffu) || (ssbo & ~0x3fffu)) throw std::runtime_error("Invalid GLSL or binding masks");
+-    char metadatos[96];
+-    std::snprintf(metadatos, sizeof metadatos, "// banjo-dk ubo=%x ssbo=%x tex=0\n", ubo, ssbo);
++        (ubo & ~0xffffu) || (ssbo & ~0x3fffu) || vin.size() > 96 ||
++        vin.find_first_not_of("0123456789,") != std::string::npos) throw std::runtime_error("Invalid GLSL or binding masks");
++    char metadatos[224];
++    if (vin.empty()) std::snprintf(metadatos, sizeof metadatos, "// banjo-dk ubo=%x ssbo=%x tex=0\n", ubo, ssbo);
++    else std::snprintf(metadatos, sizeof metadatos, "// banjo-dk ubo=%x ssbo=%x tex=0 vin=%s\n", ubo, ssbo, vin.c_str());
+     fuente.insert(nl + 1, metadatos);
+     return fuente;
+ }
+diff --git a/LMNX-Deko3D/src/backend.cpp b/LMNX-Deko3D/src/backend.cpp
+index 6ca19f3..4fd23df 100644
+--- a/LMNX-Deko3D/src/backend.cpp
++++ b/LMNX-Deko3D/src/backend.cpp
+@@ -1,4 +1,10 @@
+ #include <lmnx/backend.hpp>
++#include <cstdio>
++#include <cstdlib>
++// MGS Fase 18: defined in plume_deko3d.cpp; declared here because plume_deko3d.h is part of the shader cache identity.
++namespace plume { void Deko3DSetColorCompression(bool enabled); }
++// MGS Fase 19: defined in plume_deko3d_commands.cpp (same reason).
++namespace plume { void Deko3DSetRtReadSync(int level); }
+ namespace lmnx {
+ std::unique_ptr<plume::RenderInterface> crearBackend() {
+     plume::Deko3DOptions opciones;
+@@ -7,10 +13,80 @@ std::unique_ptr<plume::RenderInterface> crearBackend() {
+     opciones.vsOutputs = true;
+     opciones.mergeBarriers = true;
+     opciones.leanBarriers = true;
++    // MGS Fase 16 (25/11/2026): config/dbg_safe_barriers turns both barrier economies off (every barrier emitted
++    // where it is recorded, image caches invalidated before render-target writes too), to rule them in or out of
++    // the vanishing-geometry bug.
++    if (FILE* f = std::fopen("sdmc:/switch/MGSTTS/config/dbg_safe_barriers", "rb")) {
++        std::fclose(f);
++        opciones.mergeBarriers = false;
++        opciones.leanBarriers = false;
++        std::fprintf(stderr, "[fase16] debug switch ON: config/dbg_safe_barriers (mergeBarriers and leanBarriers off)\n");
++    }
++    // MGS Fase 20 (26/11/2026): config/uam_flags0 compiles every shader without uam's banjo-nx codegen passes
++    // (storage-buffer offsets folded into the load, shift distribution, dominator CSE, uniform joins, PRMT byte
++    // moves, the input interpolation cache): an A/B for the triangles that go missing in runs of one
++    // vertex-shader warp. The port keeps a DKSH cache file of its own for it (gpu_deko.cpp, dksh_cache_open).
++    if (FILE* f = std::fopen("sdmc:/switch/MGSTTS/config/uam_flags0", "rb")) {
++        std::fclose(f);
++        opciones.uamFlags = 0;
++        std::fprintf(stderr, "[fase20] switch ON: config/uam_flags0 - uam codegen flags 0 instead of 447 (no banjo-nx "
++                     "passes); the shaders are compiled again into a DKSH cache of their own\n");
++    }
+     opciones.depthCompression = true;
++    // MGS Fase 13: the EFB depth copies (Fase 12) sample the depth target as a texture, and the first test hung
++    // the GPU right after the first one. Sampling a hardware-compressed depth image was never verified here
++    // (SwitchWakerHD left depth compression off for that reason), so the depth target stays uncompressed while
++    // depth copies are on. config/no_depth_copy (depth copies off) brings compression back; so does
++    // config/depth_compress (to A/B the hang with depth copies on).
++    {
++        bool depthCopies = std::getenv("MGS_NO_DEPTH_COPY") == nullptr;
++        if (FILE* f = std::fopen("sdmc:/switch/MGSTTS/config/no_depth_copy", "rb")) { std::fclose(f); depthCopies = false; }
++        bool force = false;
++        if (FILE* f = std::fopen("sdmc:/switch/MGSTTS/config/depth_compress", "rb")) { std::fclose(f); force = true; }
++        if (depthCopies && !force) opciones.depthCompression = false;
++        std::fprintf(stderr, "[depth] depth target compression: %s (depth copies %s%s)\n",
++                     opciones.depthCompression ? "on" : "off", depthCopies ? "on" : "off",
++                     force ? ", config/depth_compress" : "");
++    }
++    // MGS Fase 18 (25/11/2026): config/dbg_no_color_compress creates every colour render target (the EFB, the
++    // EFB-copy targets, the menu canvas) without hardware compression. They are sampled by draws and read by the
++    // copy engine with no decompress in between; the depth target above was taken off compression for the same
++    // reason. XFB copies are plain textures (never compressed); the swapchain images keep theirs (deko3d
++    // decompresses those itself when presenting).
++    if (FILE* f = std::fopen("sdmc:/switch/MGSTTS/config/dbg_no_color_compress", "rb")) {
++        std::fclose(f);
++        plume::Deko3DSetColorCompression(false);
++        std::fprintf(stderr, "[fase18] switch ON: config/dbg_no_color_compress - colour render targets are created "
++                     "without hardware compression\n");
++    }
++    // MGS Fase 19 (26/11/2026): a render target that is read next (sampled, or copied by the copy engine).
++    // config/fix_rt_read_full: full barrier and the image cache dropped at that transition; config/fix_rt_read_l2:
++    // the same and the GPU L2 flushed and dropped (see plume_deko3d_commands.cpp, g_rtReadSync).
++    {
++        int nivel = 0;
++        if (FILE* f = std::fopen("sdmc:/switch/MGSTTS/config/fix_rt_read_full", "rb")) { std::fclose(f); nivel = 1; }
++        if (FILE* f = std::fopen("sdmc:/switch/MGSTTS/config/fix_rt_read_l2", "rb")) { std::fclose(f); nivel = 2; }
++        plume::Deko3DSetRtReadSync(nivel);
++        if (nivel)
++            std::fprintf(stderr, "[fase19] switch ON: config/%s - a render target read next gets a full barrier and an "
++                         "image-cache invalidation%s\n", nivel == 2 ? "fix_rt_read_l2" : "fix_rt_read_full",
++                         nivel == 2 ? ", and the GPU L2 is flushed and dropped" : "");
++    }
+     // Keep Zcull disabled until decals, bias and Z copies are checked in LM.
+     opciones.zcull = false;
+-    opciones.compileCore = 2;
++    // Fase 6 (22/11/2026): the uam compile thread moves from core 2 to core 0. Core 2 is the GX worker's (about
++    // 96% busy), so every compile, ubershader or specialised, stole its time or starved behind it. Core 0 holds the
++    // presenter, audio and the job pool, which are lighter; the priority stays at 0x3B (lowest in use), so they
++    // preempt it. Override with one digit (0-2) in sdmc:/switch/MGSTTS/config/uam_core.
++    {
++        int core = 0;
++        if (FILE* f = std::fopen("sdmc:/switch/MGSTTS/config/uam_core", "rb")) {
++            const int c = std::fgetc(f);
++            if (c >= '0' && c <= '2') core = c - '0';
++            std::fclose(f);
++        }
++        opciones.compileCore = core;
++    }
+     opciones.compilePriority = 0x3B;
+     plume::Deko3DSetOptions(opciones);
+     return plume::CreateDeko3DInterface();
 diff --git a/LMNX-Deko3D/src/native_gfx.cpp b/LMNX-Deko3D/src/native_gfx.cpp
-index a30c4cf..ee3e421 100644
+index a30c4cf..a76fb5f 100644
 --- a/LMNX-Deko3D/src/native_gfx.cpp
 +++ b/LMNX-Deko3D/src/native_gfx.cpp
-@@ -274,19 +274,21 @@ struct Contexto::Impl {
+@@ -48,8 +48,8 @@ void region(const RefTextura& t, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+         w <= t->descripcion.width - x && h <= t->descripcion.height - y, "Texture region out of bounds");
+     exigir(t->descripcion.multisampling.sampleCount == 1, "Native copying requires an explicit MSAA resolve");
+ }
+-std::unique_ptr<RenderShader> shader(RenderDevice& d, DkStage etapa, std::string fuente, uint32_t ubo, uint32_t ssbo) {
+-    fuente = prepararGLSL(std::move(fuente), ubo, ssbo);
++std::unique_ptr<RenderShader> shader(RenderDevice& d, DkStage etapa, std::string fuente, uint32_t ubo, uint32_t ssbo, const std::string& vin = {}) {
++    fuente = prepararGLSL(std::move(fuente), ubo, ssbo, vin);
+     Deko3DShaderBlob cabecera;
+     cabecera.stage = uint32_t(etapa); cabecera.glslSize = uint32_t(fuente.size());
+     std::vector<uint8_t> blob(sizeof cabecera + fuente.size());
+@@ -98,6 +98,25 @@ struct Contexto::Impl {
+     // Sixteen slots: each Aurora WriteBuffer/WriteTexture is a separate submission. A four-slot ring can fill within
+     // one frame and make the main submission wait for the GPU.
+     std::array<Ranura, 16> ranuras; uint32_t siguiente = 0;
++    // Twin Snakes Fase 18 (diagnostic, config/dbg_desc_persist): ONE descriptor table for the whole run instead of a
++    // new one per draw. Every texture and every sampler gets an entry of its own, written once; the table is bound
++    // once per command list (plume skips a bind of the address already bound) and the descriptor cache is only
++    // invalidated by the first draw after an entry was written. An entry is free again when its texture is gone,
++    // which is after the fence of every Paquete that drew with it (Ranura::liberar drops the last references), so
++    // no draw in flight can ever read an entry that is being rewritten. Entries are handed out in address order
++    // first and only then recycled round-robin.
++    struct TablaFija {
++        static constexpr uint32_t kImagenes = 2048, kSamplers = 64;
++        std::unique_ptr<RenderDescriptorSet> grupo; bool fallida = false, llenaInformada = false;
++        std::vector<std::weak_ptr<Textura>> imagenes; std::vector<std::weak_ptr<Sampler>> samplers;
++        std::vector<const void*> duenoImagen, duenoSampler;
++        std::unordered_map<const void*, uint32_t> porImagen, porSampler;
++        uint32_t sigImagen = 0, sigSampler = 0, usadasImagen = 0, usadosSampler = 0;
++    } fija;
++    // Fase 18 (config/dbg_never_free): per-draw descriptor tables that are kept for the whole run, so the heap never
++    // hands their addresses out again. Declared after the device and the slots: destroyed before the device.
++    static constexpr size_t kTablasEternas = 131072;   // 512 bytes of descriptor memory each: 64 MiB at most
++    std::vector<std::unique_ptr<RenderDescriptorSet>> descriptoresEternos; bool eternasInformadas = false;
+     uint64_t enviosMedida = 0, esperaMedidaNs = 0;  // Per-frame values logged every five seconds. One ordered queue: completing submission N means all earlier
+ // submissions completed.
+     uint64_t enviados = 0, terminados = 0;
+@@ -274,19 +293,23 @@ struct Contexto::Impl {
      ViDisplay pantalla{};
      Event vblank{};
      bool tienePantalla = false, tieneVblank = false;
@@ -74,7 +308,9 @@ index a30c4cf..ee3e421 100644
 +                lmnx_pantalla_tam(&w, &h);
 +                if (w > 0 && h > 0) nwindowSetDimensions(nwindowGetDefault(), u32(w), u32(h));
 +            }
-+            ventana = cola->createSwapChain({nwindowGetDefault(), RenderFormat::R8G8B8A8_UNORM, 2});
++            // Three images (Twin Snakes, 22/11/2026): with two and vsync, acquiring the next image under the submission
++            // lock waits for the scan-out and stalls the guest thread's GPU work behind the presenter.
++            ventana = cola->createSwapChain({nwindowGetDefault(), RenderFormat::R8G8B8A8_UNORM, 3});
 +            exigir(ventana && !ventana->isEmpty(), "Could not create the native swapchain");
 +            ventana->setVsyncEnabled(true);
          }
@@ -84,7 +320,7 @@ index a30c4cf..ee3e421 100644
          cmd = cola->createCommandList(); valla = dispositivo->createCommandFence();
          for (auto& r : ranuras) { r.cmd = cola->createCommandList(); r.valla = dispositivo->createCommandFence(); exigir(r.cmd && r.valla, "Could not create a submission slot"); }
          // CPU-cached memory: leerMarcas invalidates before reading and flushes after zeroing.
-@@ -298,9 +300,11 @@ struct Contexto::Impl {
+@@ -298,9 +321,11 @@ struct Contexto::Impl {
          g_sondear = [this](uint64_t s) { return sondear(s); };
          g_esperarHasta = [this](uint64_t s) { esperarHasta(s); };
          exigir(cmd && valla, "Could not create the encoder or its fence");
@@ -99,7 +335,7 @@ index a30c4cf..ee3e421 100644
          trabajador = std::thread([this] {
              svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3b);
              for (;;) {
-@@ -329,12 +333,12 @@ struct Contexto::Impl {
+@@ -329,12 +354,12 @@ struct Contexto::Impl {
          cola->waitForCommandFence(valla.get());
      }
  };
@@ -116,7 +352,337 @@ index a30c4cf..ee3e421 100644
  void Contexto::esperarVblank() {
      exigir(impl->tieneVblank, "Could not obtain the VI vblank event");
      exigir(R_SUCCEEDED(eventWait(&impl->vblank, 1000000000ull)), "vblank wait failed or timed out");
-@@ -544,6 +548,7 @@ void Contexto::ejecutar(const Paquete& paquete) {
+@@ -360,34 +385,57 @@ RefSampler Contexto::crearSampler(const RenderSamplerDesc& d) {
+     return s;
+ }
+ std::future<RefPipeline> Contexto::compilar(SolicitudPipeline s) {
++    const bool prioridadAlta = s.prioridad;   // Ritmo: read before s is moved into the task
++    const bool enLinea = s.enLinea;           // Fase 33: run on the calling thread
+     exigir(!s.estado.geometryShader && !s.estado.pipelineLayout && !s.estado.vertexShader && !s.estado.pixelShader &&
+         !s.estado.inputSlots && !s.estado.inputElements && !s.estado.specConstants,
+         "The request must own its data without external pointers");
+-    exigir(s.atributos.empty(), "El contrato GX nativo usa vertex pulling; atributos tradicionales pendientes");
++    // Twin Snakes Fase 20: traditional vertex attributes. Every element reads a declared slot; locations are the
++    // GLSL ones (below 16, each once). The elements own no external pointers (the semantic name is not read here).
++    exigir(s.atributos.size() <= 16 && s.slots.size() <= 16 && (s.atributos.empty() || !s.slots.empty()), "Invalid vertex input");
++    uint32_t ranurasVertice = 0, ubicaciones = 0;
++    for (const auto& r : s.slots) { exigir(r.index < 16 && r.stride && !(ranurasVertice & (1u << r.index)), "Invalid vertex input slot"); ranurasVertice |= 1u << r.index; }
++    for (auto& a : s.atributos) {
++        exigir(a.location < 16 && a.slotIndex < 16 && !(ubicaciones & (1u << a.location)) && (ranurasVertice & (1u << a.slotIndex)), "Invalid vertex attribute");
++        ubicaciones |= 1u << a.location; a.semanticName = "ATTR";
++    }
++    if (s.atributos.empty()) ranurasVertice = 0;
++    std::string vin;
++    uint32_t top = 0;
++    for (uint32_t k = 0; k < 16; ++k) if (ubicaciones & (1u << k)) top = k + 1;
++    // Fase 35: dense 0..top-1 so deko3d attribs[i] is location i (gaps become isFixed zero constants in plume)
++    for (uint32_t k = 0; k < top; ++k) { if (!vin.empty()) vin += ','; vin += std::to_string(k); }
++    if (ubicaciones != (top ? (1u << top) - 1u : 0u)) {
++        static std::atomic<bool> avisado{false};
++        if (!avisado.exchange(true)) std::fprintf(stderr, "[pipe] vertex locations with gaps 0x%X filled (Fase 35)\n", ubicaciones);
++    }
+     exigir(!s.estado.dynamicDepthBiasEnabled && !s.estado.dynamicStencilReferenceEnabled, "Dynamic bias/stencil state is not implemented");
+     exigir(s.estado.renderTargetCount <= 8, "Demasiados attachments de pipeline");
+     exigir(!(s.texturasVertice & ~255u) && !(s.texturasFragmento & ~255u), "GX admite ocho slots de textura");
+     auto dispositivo = impl->dispositivo;
+-    std::packaged_task<RefPipeline()> tarea([dispositivo, s = std::move(s)]() mutable {
++    std::packaged_task<RefPipeline()> tarea([dispositivo, s = std::move(s), ranurasVertice, vin = std::move(vin)]() mutable {
+         auto p = std::make_shared<Pipeline>(); p->dispositivo = dispositivo;
+         p->texturasVertice = s.texturasVertice; p->texturasFragmento = s.texturasFragmento;
+         p->uniformes = s.uboVertice | s.uboFragmento; p->almacenamiento = s.ssboVertice | s.ssboFragmento;
++        p->ranurasVertice = ranurasVertice;
+         p->colores = s.estado.renderTargetCount; p->muestras = s.estado.multisampling.sampleCount;
+         p->formatoProfundidad = s.estado.depthTargetFormat;
+         std::copy_n(s.estado.renderTargetFormat, 8, p->formatos.begin());
+         const RenderPushConstantRange push{15, 0, 0, 64, RenderShaderStageFlag::VERTEX | RenderShaderStageFlag::PIXEL};
+         p->layout = dispositivo->createPipelineLayout({&push, 1, nullptr, 0});
+-        p->vertice = shader(*dispositivo, DkStage_Vertex, s.vertice, s.uboVertice, s.ssboVertice);
++        p->vertice = shader(*dispositivo, DkStage_Vertex, s.vertice, s.uboVertice, s.ssboVertice, vin);
+         if (!s.fragmento.empty()) p->fragmento = shader(*dispositivo, DkStage_Fragment, s.fragmento, s.uboFragmento, s.ssboFragmento);
+         s.estado.pipelineLayout = p->layout.get(); s.estado.vertexShader = p->vertice.get(); s.estado.pixelShader = p->fragmento.get();
+         s.estado.inputSlots = s.slots.data(); s.estado.inputSlotsCount = s.slots.size();
++        s.estado.inputElements = s.atributos.data(); s.estado.inputElementsCount = s.atributos.size();   // Fase 20
+         s.estado.specConstants = s.constantes.data(); s.estado.specConstantsCount = s.constantes.size();
+         p->objeto = dispositivo->createGraphicsPipeline(s.estado);
+         exigir(p->objeto && static_cast<Deko3DGraphicsPipeline*>(p->objeto.get())->valid, "Pipeline compilation failed; see the uam log");
+         return p;
+     });
+     auto futuro = tarea.get_future();
+-    { std::lock_guard lock(impl->mutex); impl->trabajos.push_back(std::move(tarea)); }
++    if (enLinea) { tarea(); return futuro; }   // Fase 33: the exception (if any) comes out of futuro.get(), as before
++    { std::lock_guard lock(impl->mutex); if (prioridadAlta) impl->trabajos.push_front(std::move(tarea)); else impl->trabajos.push_back(std::move(tarea)); }
+     impl->despertar.notify_one();
+     return futuro;
+ }
+@@ -402,6 +450,73 @@ void esperarGpuGlobal() { std::lock_guard lock(g_implMutex); if (g_esperarTodo)
+ uint64_t envioActual() { std::lock_guard lock(g_implMutex); return g_enviados ? g_enviados() : 0; }
+ bool envioTerminado(uint64_t s) { std::lock_guard lock(g_implMutex); return !g_sondear || g_sondear(s); }
+ void esperarEnvio(uint64_t s) { std::lock_guard lock(g_implMutex); if (g_esperarHasta) g_esperarHasta(s); }
++// Twin Snakes Fase 17 (diagnostic): GPU cache invalidation (DkInvalidateFlags_*) at the start of every submission
++// and/or before every draw, with a full barrier. 0 = off (default). cmd.begin() already drops the shader
++// code/data/uniform and descriptor caches; nothing ever drops the GPU L2 for memory the CPU rewrote.
++static std::atomic<uint32_t> g_invalidarEnvio{0}, g_invalidarDibujo{0};
++void fijarInvalidacion(uint32_t alEnviar, uint32_t porDibujo) {
++    g_invalidarEnvio.store(alEnviar, std::memory_order_relaxed); g_invalidarDibujo.store(porDibujo, std::memory_order_relaxed);
++}
++// Twin Snakes Fase 18 (diagnostic), bit flags the port sets from its config/dbg_* files (gpu_deko.cpp):
++//   1  dbg_desc_barrier  a full barrier with NO invalidation flags before each per-draw descriptor-table bind, so
++//                        every earlier draw has finished before the table address changes
++//   2  dbg_desc_persist  the persistent descriptor table (Impl::TablaFija)
++//   4  dbg_never_free    per-draw tables are kept for the whole run and persistent entries are never recycled
++//   8  fix_desc_l2       (Fase 19) the draw that follows a write into the persistent table first gets a full
++//                        barrier with the descriptor caches AND the GPU L2 dropped: an entry is 32 bytes, so a new
++//                        one shares its memory line with entries the GPU has already fetched
++// Fase 19: bit 2 is on by default (config/no_desc_persist turns it off).
++// g_estado18: [0] persistent image entries handed out, [1] persistent entries written (images + samplers),
++// [2] draws that fell back to a per-draw table, [3] per-draw tables kept for the whole run, [4] barriers of bit 1,
++// [5] barriers of bit 8.
++static std::atomic<uint32_t> g_fase18{0};
++static std::atomic<uint64_t> g_estado18[6];
++void fijarFase18(uint32_t banderas) { g_fase18.store(banderas, std::memory_order_relaxed); }
++void estadoFase18(uint64_t* v) { for (int k = 0; k < 6; ++k) v[k] = g_estado18[k].load(std::memory_order_relaxed); }
++// Twin Snakes Fase 20 (diagnostic), bit flags from the port's config files (gpu_deko.cpp):
++//   1  dbg_prim_barrier  DkBarrier_Primitives (wait for idle, no invalidation) before every draw, ahead of the
++//                        draw's uniform/storage/vertex-buffer binds: all earlier vertex work has finished before
++//                        anything this draw binds changes
++// g_estado20: [0] barriers of bit 1, [1] draws with real vertex buffers, [2] draws with vertex pulling (storage 0).
++static std::atomic<uint32_t> g_fase20{0};
++static std::atomic<uint64_t> g_estado20[3];
++void fijarFase20(uint32_t banderas) { g_fase20.store(banderas, std::memory_order_relaxed); }
++// Fase 37i-b (MGS): swap interval in display refreshes (1..4), applied before the next acquire. 2 = each picture stays
++// exactly 2 refreshes (30 fps on the 60 Hz panel), 3 = 20 fps: an even cadence paced by the display, not a timer.
++static std::atomic<uint32_t> g_intervalo{1}, g_intervalo_aplicado{1};
++void fijarIntervaloPresentacion(uint32_t n) { g_intervalo.store(n < 1u ? 1u : (n > 4u ? 4u : n), std::memory_order_relaxed); }
++void estadoFase20(uint64_t* v) { for (int k = 0; k < 3; ++k) v[k] = g_estado20[k].load(std::memory_order_relaxed); }
++namespace {
++// The same object, not just the same address: an address is reused by the next resource of that size.
++template<class T> bool mismoRecurso(const std::weak_ptr<T>& w, const std::shared_ptr<T>& s) {
++    return !w.expired() && !w.owner_before(s) && !s.owner_before(w);
++}
++// The entry of `recurso` in a persistent table; `nuevo` says its descriptor has to be written. UINT32_MAX when the
++// table is full (with `sinReuso`, as soon as every entry was handed out once).
++template<class T> uint32_t entradaFija(std::vector<std::weak_ptr<T>>& tabla, std::vector<const void*>& dueno,
++    std::unordered_map<const void*, uint32_t>& indice, uint32_t& siguiente, uint32_t& usadas,
++    const std::shared_ptr<T>& recurso, bool sinReuso, bool& nuevo) {
++    nuevo = false;
++    if (auto it = indice.find(recurso.get()); it != indice.end()) {
++        if (mismoRecurso(tabla[it->second], recurso)) return it->second;
++        indice.erase(it);   // that address belonged to a resource that is gone
++    }
++    const uint32_t n = uint32_t(tabla.size());
++    uint32_t libre = UINT32_MAX;
++    if (usadas < n) libre = usadas++;
++    else if (!sinReuso)
++        for (uint32_t k = 0; k < n; ++k) {
++            const uint32_t candidata = (siguiente + k) % n;
++            if (tabla[candidata].expired()) { libre = candidata; siguiente = (candidata + 1) % n; break; }
++        }
++    if (libre == UINT32_MAX) return libre;
++    if (dueno[libre])
++        if (auto viejo = indice.find(dueno[libre]); viejo != indice.end() && viejo->second == libre) indice.erase(viejo);
++    tabla[libre] = recurso; dueno[libre] = recurso.get(); indice[recurso.get()] = libre;
++    nuevo = true;
++    return libre;
++}
++}
+ void Contexto::ejecutar(const Paquete& paquete) {
+     const auto t0Ejecutar=std::chrono::steady_clock::now();
+     auto& i = *impl; std::lock_guard bloqueo(g_implMutex); auto& ranura = i.tomar(); auto& cmd = *ranura.cmd;
+@@ -413,6 +528,12 @@ void Contexto::ejecutar(const Paquete& paquete) {
+     const DkGpuAddr marca = i.marcas ? static_cast<Deko3DBuffer*>(i.marcas.get())->gpu + DkGpuAddr(&ranura - i.ranuras.data()) * Impl::kBytesMarcas : 0;
+     ranura.etiquetas.clear();
+     if (marca) { dkCmdBufReportCounter(static_cast<Deko3DCommandList&>(cmd).cmd, DkCounter_Timestamp, marca); g_marcaRanura = &ranura.etiquetas; g_marcaBase = marca; }
++    if (const uint32_t inv = g_invalidarEnvio.load(std::memory_order_relaxed)) {   // Twin Snakes Fase 17
++        auto& nativo = static_cast<Deko3DCommandList&>(cmd); nativo.flushBarriers();
++        // Twin Snakes Fase 22e: bit 31 alone = wait for idle at the start of the list with no cache invalidation.
++        dkCmdBufBarrier(nativo.cmd, DkBarrier_Full, inv & 0x7FFFFFFFu);
++    }
++    const uint32_t invDibujo = g_invalidarDibujo.load(std::memory_order_relaxed);
+     for (const auto& operacion : paquete.operaciones) { std::visit([&](const auto& op) {
+         using T = std::decay_t<decltype(op)>;
+         if constexpr (std::is_same_v<T, Paso>) {
+@@ -446,6 +567,16 @@ void Contexto::ejecutar(const Paquete& paquete) {
+                 else if constexpr (std::is_same_v<C, Scissor>) {
+                     auto r = recortar(c, w, h); cmd.setScissors(RenderRect(r.x, r.y, r.x + r.ancho, r.y + r.alto));
+                 } else {
++                    if (c.soloInforme) {   // Twin Snakes Fase 21b (config/replay_stats): counters only, no draw
++                        exigir(c.informe && c.informe->dispositivo == i.dispositivo && c.mascaraInforme && !(c.mascaraInforme >> 17) &&
++                            !(c.offsetInforme & 15u) && c.offsetInforme <= c.informe->bytes &&
++                            uint64_t(__builtin_popcount(c.mascaraInforme)) * 16 <= c.informe->bytes - c.offsetInforme, "Counter reports are out of bounds");
++                        auto& soloNativo = static_cast<Deko3DCommandList&>(cmd); soloNativo.flushBarriers();
++                        DkGpuAddr en = c.informe->objeto->getDeviceAddress() + c.offsetInforme;
++                        for (uint32_t k = 0; k <= uint32_t(DkCounter_TransformFeedbackPrimitivesWritten); ++k)
++                            if (c.mascaraInforme & (1u << k)) { dkCmdBufReportCounter(soloNativo.cmd, DkCounter(k), en); en += 16; }
++                        return;
++                    }
+                     exigir(c.pipeline && c.pipeline->objeto && c.cantidad && c.instancias, "Draw has no pipeline or geometry");
+                     exigir(c.pipeline->dispositivo == i.dispositivo && c.pipeline->colores == op.colores.size() &&
+                         c.pipeline->muestras == base->descripcion.multisampling.sampleCount &&
+@@ -461,8 +592,26 @@ void Contexto::ejecutar(const Paquete& paquete) {
+                         if (uniforme) mascaraUbo |= 1u << b.slot; else mascaraSsbo |= 1u << b.slot;
+                         exigir(uniforme ? Deko3DBindUniform(&cmd, b.slot, direccion, b.bytes) : Deko3DBindStorage(&cmd, b.slot, direccion, b.bytes), "Could not bind the buffer");
+                     };
++                    if (g_fase20.load(std::memory_order_relaxed) & 1u) {   // Twin Snakes Fase 20, dbg_prim_barrier
++                        auto& previo = static_cast<Deko3DCommandList&>(cmd); previo.flushBarriers();
++                        dkCmdBufBarrier(previo.cmd, DkBarrier_Primitives, 0);
++                        g_estado20[0].fetch_add(1, std::memory_order_relaxed);
++                    }
+                     for (auto& b : c.uniformes) enlace(b, true);
+                     for (auto& b : c.almacenamiento) enlace(b, false);
++                    // Twin Snakes Fase 20: real vertex buffers. Every slot the pipeline fetches from must be bound by
++                    // this draw, and a draw gives no buffer the pipeline does not read.
++                    uint32_t mascaraVertices = 0;
++                    for (auto& b : c.vertices) {
++                        exigir(b.buffer && b.buffer->dispositivo == i.dispositivo && b.bytes && b.slot < 16 && b.offset <= b.buffer->bytes &&
++                            b.bytes <= b.buffer->bytes - b.offset && !(mascaraVertices & (1u << b.slot)), "Invalid vertex buffer binding");
++                        mascaraVertices |= 1u << b.slot;
++                        const RenderVertexBufferView vista{b.buffer->objeto->at(b.offset), b.bytes};
++                        cmd.setVertexBuffers(b.slot, &vista, 1, nullptr);
++                    }
++                    exigir(mascaraVertices == c.pipeline->ranurasVertice, "Vertex buffers do not match the pipeline's input slots");
++                    if (mascaraVertices) g_estado20[1].fetch_add(1, std::memory_order_relaxed);
++                    else if (c.pipeline->almacenamiento & 1u) g_estado20[2].fetch_add(1, std::memory_order_relaxed);
+                     exigir((mascaraUbo & (c.pipeline->uniformes & 0x7fffu)) == (c.pipeline->uniformes & 0x7fffu) &&
+                         (mascaraSsbo & c.pipeline->almacenamiento) == c.pipeline->almacenamiento, "Buffers read by the shader are missing");
+                     exigir(c.bytesInmediatos <= 64 && !(c.bytesInmediatos & 3u), "Invalid immediate data");
+@@ -476,10 +625,81 @@ void Contexto::ejecutar(const Paquete& paquete) {
+                     static_cast<Deko3DCommandList&>(cmd).setBlendConstant(c.colorMezcla.data());
+                     const uint32_t mascaraTex = c.pipeline->texturasVertice | c.pipeline->texturasFragmento;
+                     if (mascaraTex) {
+-                        const RenderDescriptorRange rangos[] = {{RenderDescriptorRangeType::TEXTURE, 0, 8}, {RenderDescriptorRangeType::SAMPLER, 0, 8}};
+-                        descriptores.push_back(i.dispositivo->createDescriptorSet({rangos, 2}));
+-                        auto* grupo = descriptores.back().get(); exigir(bool(grupo), "Could not allocate descriptors");
++                        const uint32_t fase18 = g_fase18.load(std::memory_order_relaxed);
+                         DkResHandle handles[8]{};
++                        bool enTablaFija = false, entradasEscritas = false;
++                        if (fase18 & 2u) {   // Twin Snakes Fase 18, dbg_desc_persist (see Impl::TablaFija)
++                            auto& F = i.fija;
++                            if (!F.grupo && !F.fallida) {
++                                try {
++                                    const RenderDescriptorRange rangosFijos[] = {{RenderDescriptorRangeType::TEXTURE, 0, Impl::TablaFija::kImagenes},
++                                        {RenderDescriptorRangeType::SAMPLER, 0, Impl::TablaFija::kSamplers}};
++                                    F.grupo = i.dispositivo->createDescriptorSet({rangosFijos, 2});
++                                } catch (const std::exception&) { F.grupo.reset(); }
++                                if (F.grupo) {
++                                    F.imagenes.resize(Impl::TablaFija::kImagenes); F.duenoImagen.assign(Impl::TablaFija::kImagenes, nullptr);
++                                    F.samplers.resize(Impl::TablaFija::kSamplers); F.duenoSampler.assign(Impl::TablaFija::kSamplers, nullptr);
++                                    std::fprintf(stderr, "[fase18] persistent descriptor table created: %u image entries, %u sampler entries\n",
++                                        Impl::TablaFija::kImagenes, Impl::TablaFija::kSamplers);
++                                } else {
++                                    F.fallida = true;
++                                    std::fprintf(stderr, "[fase18] persistent descriptor table NOT created; every draw keeps its own table\n");
++                                }
++                            }
++                            if (F.grupo) {
++                                const bool sinReuso = (fase18 & 4u) != 0;
++                                enTablaFija = true;
++                                for (uint32_t k = 0; k < 8 && enTablaFija; ++k) if (mascaraTex & (1u << k)) {
++                                    const auto& m = c.texturas[k];
++                                    exigir(m.textura && m.sampler && m.sampler->dispositivo == i.dispositivo, "Texture/sampler missing or belongs to another device");
++                                    exigir(std::find(op.colores.begin(), op.colores.end(), m.textura) == op.colores.end() && op.profundidad != m.textura, "Feedback sobre un attachment; requiere snapshot");
++                                    bool nueva = false, nuevo = false;
++                                    // An entry is written the moment it is handed out, so one that exists is always valid.
++                                    const uint32_t imagen = entradaFija(F.imagenes, F.duenoImagen, F.porImagen, F.sigImagen, F.usadasImagen, m.textura, sinReuso, nueva);
++                                    if (imagen != UINT32_MAX && nueva) {
++                                        entradasEscritas = true;
++                                        F.grupo->setTexture(imagen, m.textura->objeto.get(), RenderTextureLayout::SHADER_READ);
++                                        g_estado18[1].fetch_add(1, std::memory_order_relaxed);
++                                        g_estado18[0].store(F.usadasImagen, std::memory_order_relaxed);
++                                    }
++                                    const uint32_t muestreador = entradaFija(F.samplers, F.duenoSampler, F.porSampler, F.sigSampler, F.usadosSampler, m.sampler, sinReuso, nuevo);
++                                    if (muestreador != UINT32_MAX && nuevo) {
++                                        entradasEscritas = true;
++                                        F.grupo->setSampler(Impl::TablaFija::kImagenes + muestreador, m.sampler->objeto.get());
++                                        g_estado18[1].fetch_add(1, std::memory_order_relaxed);
++                                    }
++                                    if (imagen == UINT32_MAX || muestreador == UINT32_MAX) { enTablaFija = false; break; }
++                                    barrera(cmd, m.textura, RenderTextureLayout::SHADER_READ);
++                                    handles[k] = dkMakeTextureHandle(imagen, muestreador);
++                                }
++                                if (enTablaFija) cmd.setGraphicsDescriptorSet(F.grupo.get(), 0);
++                                else {
++                                    g_estado18[2].fetch_add(1, std::memory_order_relaxed);
++                                    if (!F.llenaInformada) {
++                                        F.llenaInformada = true;
++                                        std::fprintf(stderr, "[fase18] persistent descriptor table is full (%u images, %u samplers handed out%s); "
++                                            "draws that do not fit use a table of their own\n", F.usadasImagen, F.usadosSampler,
++                                            sinReuso ? ", entries never recycled: dbg_never_free" : "");
++                                    }
++                                }
++                            }
++                        }
++                        if (!enTablaFija) {
++                        for (auto& h : handles) h = 0;
++                        const RenderDescriptorRange rangos[] = {{RenderDescriptorRangeType::TEXTURE, 0, 8}, {RenderDescriptorRangeType::SAMPLER, 0, 8}};
++                        auto grupoNuevo = i.dispositivo->createDescriptorSet({rangos, 2});
++                        auto* grupo = grupoNuevo.get(); exigir(bool(grupo), "Could not allocate descriptors");
++                        if ((fase18 & 4u) && i.descriptoresEternos.size() < Impl::kTablasEternas) {   // Fase 18, dbg_never_free
++                            i.descriptoresEternos.push_back(std::move(grupoNuevo));
++                            g_estado18[3].store(i.descriptoresEternos.size(), std::memory_order_relaxed);
++                        } else {
++                            if ((fase18 & 4u) && !i.eternasInformadas) {
++                                i.eternasInformadas = true;
++                                std::fprintf(stderr, "[fase18] dbg_never_free: %zu descriptor tables kept for the whole run; from here on "
++                                    "tables are freed after their fence again (normal path)\n", i.descriptoresEternos.size());
++                            }
++                            descriptores.push_back(std::move(grupoNuevo));
++                        }
+                         for (uint32_t k = 0; k < 8; ++k) if (mascaraTex & (1u << k)) {
+                             const auto& m = c.texturas[k];
+                             exigir(m.textura && m.sampler && m.sampler->dispositivo == i.dispositivo, "Texture/sampler missing or belongs to another device");
+@@ -489,18 +709,51 @@ void Contexto::ejecutar(const Paquete& paquete) {
+                             grupo->setSampler(8 + k, m.sampler->objeto.get());
+                             handles[k] = dkMakeTextureHandle(k, k);
+                         }
++                        if (fase18 & 1u) {   // Fase 18, dbg_desc_barrier: everything recorded so far has finished on the GPU
++                            auto& previo = static_cast<Deko3DCommandList&>(cmd); previo.flushBarriers();   // before the table changes
++                            dkCmdBufBarrier(previo.cmd, DkBarrier_Full, 0);
++                            g_estado18[4].fetch_add(1, std::memory_order_relaxed);
++                        }
+                         cmd.setGraphicsDescriptorSet(grupo, 0);
++                        }
+                         auto& nativo = static_cast<Deko3DCommandList&>(cmd);
++                        if (entradasEscritas && (fase18 & 8u)) {   // Twin Snakes Fase 19, fix_desc_l2 (see g_fase18)
++                            nativo.flushBarriers();
++                            dkCmdBufBarrier(nativo.cmd, DkBarrier_Full, DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
++                            g_estado18[5].fetch_add(1, std::memory_order_relaxed);
++                        }
+                         // This entry uses direct GX slots, without plume's Xenos ABI.
+                         nativo.flushDescriptorInvalidate(); nativo.flushBarriers();
+                         if (c.pipeline->texturasVertice) dkCmdBufBindTextures(nativo.cmd, DkStage_Vertex, 0, handles, 8);
+                         if (c.pipeline->texturasFragmento) dkCmdBufBindTextures(nativo.cmd, DkStage_Fragment, 0, handles, 8);
+                     }
++                    if (invDibujo) {   // Twin Snakes Fase 17: every cache dropped and all earlier work done before this draw
++                        auto& nativo = static_cast<Deko3DCommandList&>(cmd); nativo.flushBarriers();
++                        dkCmdBufBarrier(nativo.cmd, DkBarrier_Full, invDibujo);
++                    }
++                    // Twin Snakes Fase 21 (config/replay_stats): pipeline counters reported around the draw call. With no
++                    // `informe` buffer (every normal run) this is one pointer test and records nothing.
++                    uint64_t informeEn = 0;
++                    const auto informar = [&] {
++                        auto& nativo = static_cast<Deko3DCommandList&>(cmd); nativo.flushBarriers();
++                        const DkGpuAddr base = c.informe->objeto->getDeviceAddress();
++                        for (uint32_t k = 0; k <= uint32_t(DkCounter_TransformFeedbackPrimitivesWritten); ++k)
++                            if (c.mascaraInforme & (1u << k)) { dkCmdBufReportCounter(nativo.cmd, DkCounter(k), base + informeEn); informeEn += 16; }
++                    };
++                    if (c.informe) {
++                        const uint64_t juegos = uint64_t(c.informeAntes ? 1 : 0) + (c.informeDespues ? 1 : 0);
++                        exigir(c.informe->dispositivo == i.dispositivo && c.mascaraInforme && !(c.mascaraInforme >> 17) && !(c.offsetInforme & 15u) &&
++                            c.offsetInforme <= c.informe->bytes &&
++                            juegos * uint64_t(__builtin_popcount(c.mascaraInforme)) * 16 <= c.informe->bytes - c.offsetInforme, "Counter reports are out of bounds");
++                        informeEn = c.offsetInforme;
++                        if (c.informeAntes) informar();
++                    }
+                     if (c.indices) {
+                         exigir(c.indices->dispositivo == i.dispositivo && !(c.offsetIndices & 1u) && c.offsetIndices <= c.indices->bytes && uint64_t(c.cantidad) * 2 <= c.indices->bytes - c.offsetIndices, "Indices are out of bounds or belong to another device");
+                         const RenderIndexBufferView vista{c.indices->objeto->at(c.offsetIndices), c.cantidad * 2, RenderFormat::R16_UINT};
+                         cmd.setIndexBuffer(&vista); cmd.drawIndexedInstanced(c.cantidad, c.instancias, 0, c.baseVertice, 0);
+                     } else cmd.drawInstanced(c.cantidad, c.instancias, 0, 0);
++                    if (c.informe && c.informeDespues) informar();
+                 }
+             }, comando);
+         } else if constexpr (std::is_same_v<T, Copia> || std::is_same_v<T, Lectura>) {
+@@ -544,15 +797,24 @@ void Contexto::ejecutar(const Paquete& paquete) {
      }
      uint32_t imagen = 0;
      if (paquete.presentar) {
@@ -124,11 +690,112 @@ index a30c4cf..ee3e421 100644
          const auto& t = paquete.presentar;
          region(t, 0, 0, t->descripcion.width, t->descripcion.height);
          exigir(t->descripcion.format == RenderFormat::R8G8B8A8_UNORM, "Presentation requires RGBA8");
++        {   // Fase 37i-b
++            const uint32_t n = g_intervalo.load(std::memory_order_relaxed);
++            if (n != g_intervalo_aplicado.load(std::memory_order_relaxed)) {
++                nwindowSetSwapInterval(nwindowGetDefault(), n);
++                g_intervalo_aplicado.store(n, std::memory_order_relaxed);
++                std::fprintf(stderr, "[video] swap interval %u\n", n);
++            }
++        }
+         exigir(i.ventana->acquireTexture(nullptr, &imagen), "Could not acquire the image");
+         barrera(cmd, t, RenderTextureLayout::COPY_SOURCE);
+         auto* destino = i.ventana->getTexture(imagen);
+         static bool superficieInformada=false;
+         if(!superficieInformada){superficieInformada=true;std::fprintf(stderr,"[superficie] RGBA8 %ux%u -> swapchain %ux%u, ruta=%s\n",t->descripcion.width,t->descripcion.height,ancho(),alto(),t->descripcion.width==ancho() && t->descripcion.height==alto()?"copia":"blit");std::fflush(stderr);}
+-        if (t->descripcion.width == ancho() && t->descripcion.height == alto()) {
++        if (t->descripcion.width == ancho() && t->descripcion.height == alto() && !(paquete.proporcion > 0.f)) {
+             cmd.barriers(RenderBarrierStage::ALL, RenderTextureBarrier(destino, RenderTextureLayout::COPY_DEST));
+             cmd.copyTexture(destino, t->objeto.get());
+         } else {
+@@ -564,8 +826,8 @@ void Contexto::ejecutar(const Paquete& paquete) {
+             cmd.barriers(RenderBarrierStage::ALL, RenderTextureBarrier(destino, RenderTextureLayout::COPY_DEST));
+             const uint64_t sw = t->descripcion.width, sh = t->descripcion.height;
+             const bool ajustarAncho = uint64_t(ancho()) * sh <= uint64_t(alto()) * sw;
+-            const uint32_t dw = std::max(1u, ajustarAncho ? ancho() : uint32_t(uint64_t(alto()) * sw / sh));
+-            const uint32_t dh = std::max(1u, ajustarAncho ? uint32_t(uint64_t(ancho()) * sh / sw) : alto());
++            const uint32_t dw = paquete.proporcion > 0.f ? std::min<uint32_t>(ancho(), uint32_t(float(alto()) * paquete.proporcion + 0.5f)) : paquete.estirar ? ancho() : std::max(1u, ajustarAncho ? ancho() : uint32_t(uint64_t(alto()) * sw / sh));
++            const uint32_t dh = paquete.estirar ? alto() : std::max(1u, ajustarAncho ? uint32_t(uint64_t(ancho()) * sh / sw) : alto());
+             auto& n = static_cast<Deko3DCommandList&>(cmd); n.flushBarriers();
+             auto sv = static_cast<Deko3DTexture*>(t->objeto.get())->defaultView();
+             auto dv = static_cast<Deko3DTexture*>(destino)->defaultView();
 diff --git a/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp b/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp
-index df1dbcf..4f124f7 100644
+index df1dbcf..0947cc3 100644
 --- a/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp
 +++ b/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp
-@@ -995,7 +995,7 @@ namespace plume {
+@@ -101,6 +101,16 @@ namespace plume {
+ 
+     Deko3DOptions g_deko3dOptions;
+     void Deko3DSetOptions(const Deko3DOptions &options) { g_deko3dOptions = options; }
++    // Twin Snakes Fase 18 (diagnostic, config/dbg_no_color_compress, set by lmnx::crearBackend before the device
++    // exists): colour render targets WITHOUT DkImageFlags_HwCompression. With the flag deko3d gives an RGBA8 1x
++    // target the compressible memory kind 0xDB (C32_2CRA) instead of 0xFE, and the only place it ever decompresses
++    // such a surface is dkQueuePresentImage (swapchain images). Nothing here or in deko3d decompresses a target
++    // before a draw samples it or the copy engine reads it. Not a Deko3DOptions field: plume_deko3d.h is part of the
++    // shader cache identity and is left alone. The swapchain's own images are not affected.
++    static bool g_colorCompressionOff = false;
++    static std::atomic<uint32_t> g_colorTargetsPlain{0};
++    void Deko3DSetColorCompression(bool enabled);   // declared again in lmnx backend.cpp, not in the header
++    void Deko3DSetColorCompression(bool enabled) { g_colorCompressionOff = !enabled; }
+ 
+     static Deko3DShaderCacheLookup g_cacheLookup;
+     static Deko3DShaderCacheStore g_cacheStore;
+@@ -443,8 +453,10 @@ namespace plume {
+         // Uploads written at cache speed and published by unmap(writtenRange) (HOST_CACHED, as the Vulkan back end);
+         // everything else uncached for the CPU, so the GPU sees the CPU's writes and the CPU the GPU's after a fence.
+         cpuCached = (desc.heapType == RenderHeapType::UPLOAD) && (desc.flags & RenderBufferFlag::HOST_CACHED);
++        if (desc.externalStorage) cpuCached = true;   // Fase 48: guest RAM is a normal cached heap mapping
+         flags |= cpuCached ? DkMemBlockFlags_CpuCached : DkMemBlockFlags_CpuUncached;
+-        if(size <= (1u<<20)) {
++        if (desc.externalStorage) block = device->makeBlock(uint32_t(size), flags, "external", desc.externalStorage);
++        else if(size <= (1u<<20)) {
+             if(!device->dataAlloc(uint32_t(size),flags,alloc))throw std::bad_alloc();
+             block=alloc.block;
+         } else block = device->makeBlock(uint32_t(size), flags, "buffer");
+@@ -554,8 +566,14 @@ namespace plume {
+             flags |= DkImageFlags_UsageRender;
+             // Colour targets compressed; depth too with Deko3DOptions::depthCompression (SwitchWakerHD's defaults left it
+             // off as not verified).
+-            if (!depth || g_deko3dOptions.depthCompression)
++            // Twin Snakes Fase 18: colour targets uncompressed with config/dbg_no_color_compress (see above).
++            if (depth ? g_deko3dOptions.depthCompression : !g_colorCompressionOff)
+                 flags |= DkImageFlags_HwCompression;
++            else if (!depth) {
++                const uint32_t n = g_colorTargetsPlain.fetch_add(1, std::memory_order_relaxed);
++                if (n < 4)
++                    logf("[fase18] colour render target %ux%u created WITHOUT hardware compression", desc.width, desc.height);
++            }
+         }
+         if (desc.flags & (RenderTextureFlag::UNORDERED_ACCESS | RenderTextureFlag::STORAGE))
+             flags |= DkImageFlags_UsageLoadStore;
+@@ -965,7 +983,7 @@ namespace plume {
+             dkDeviceDestroy(dk);
+     }
+ 
+-    DkMemBlock Deko3DDevice::makeBlock(uint32_t size, uint32_t flags, const char *what) {
++    DkMemBlock Deko3DDevice::makeBlock(uint32_t size, uint32_t flags, const char *what, void *externalStorage) {
+         std::lock_guard<std::mutex> presupuesto(presupuestoMutex);
+         if(uint64_t(size)+DK_MEMBLOCK_ALIGNMENT>PresupuestoDeko || bytesVivos+alignUp(size,DK_MEMBLOCK_ALIGNMENT)>PresupuestoDeko) {
+             logf("[memoria] rechazado %s (%u bytes): tope de bloques deko3d 1792 MiB, vivos %llu",what,size,(unsigned long long)bytesVivos);
+@@ -976,7 +994,8 @@ namespace plume {
+         m.flags = flags;
+ #if defined(PLUME_DEKO3D_GUARDS)
+         // The block's storage with guard bytes after it (deko3d takes storage given to it as it is).
+-        uint8_t *storage = static_cast<uint8_t *>(memalign(DK_MEMBLOCK_ALIGNMENT, m.size + GuardBytes));
++        uint8_t *storage = externalStorage ? nullptr : static_cast<uint8_t *>(memalign(DK_MEMBLOCK_ALIGNMENT, m.size + GuardBytes));
++        if (externalStorage) m.storage = externalStorage;
+         if (storage) {
+             memset(storage + m.size, GuardByte, GuardBytes);
+             m.storage = storage;
+@@ -987,6 +1006,7 @@ namespace plume {
+             guarded.push_back({block, storage, m.size, what});
+         }
+ #else
++        if (externalStorage) m.storage = externalStorage;   // Fase 48: deko3d takes it as it is, and never frees it
+         DkMemBlock block=dkMemBlockCreate(&m);
+ #endif
+         if(!block)throw std::bad_alloc();
+@@ -995,7 +1015,7 @@ namespace plume {
          static uint64_t acumulados=0, pico=0;acumulados+=m.size;pico=std::max(pico,bytesVivos);
          g_deko3dStats.bloquesVivosBytes=bytesVivos;g_deko3dStats.bloquesPicoBytes=pico;g_deko3dStats.bloquesAcumuladosBytes=acumulados;
          // Cumulative counters track all traffic; live counters subtract destroyed resources.
@@ -137,7 +804,7 @@ index df1dbcf..4f124f7 100644
          return block;
      }
  
-@@ -1114,7 +1114,7 @@ namespace plume {
+@@ -1114,7 +1134,7 @@ namespace plume {
                  c.size = chunkSize;
                  c.freeList.push_back({0, chunkSize});
                  chunks.push_back(std::move(c));
@@ -146,6 +813,236 @@ index df1dbcf..4f124f7 100644
              }
          }
          return false;
+diff --git a/LMNX-Deko3D/third_party/plume/plume_deko3d.h b/LMNX-Deko3D/third_party/plume/plume_deko3d.h
+index 61a06d3..7d74b60 100644
+--- a/LMNX-Deko3D/third_party/plume/plume_deko3d.h
++++ b/LMNX-Deko3D/third_party/plume/plume_deko3d.h
+@@ -605,7 +605,7 @@ namespace plume {
+         bool endCapture() override { return false; }
+ 
+         // internal
+-        DkMemBlock makeBlock(uint32_t size, uint32_t flags, const char *what);
++        DkMemBlock makeBlock(uint32_t size, uint32_t flags, const char *what, void *externalStorage = nullptr);   // Fase 48
+         void destroyBlock(DkMemBlock block);
+         // PLUME_DEKO3D_GUARDS (debug builds): every block's storage has guard bytes after it, checked here.
+         void checkGuards();
+diff --git a/LMNX-Deko3D/third_party/plume/plume_deko3d_commands.cpp b/LMNX-Deko3D/third_party/plume/plume_deko3d_commands.cpp
+index 974984b..11c9f12 100644
+--- a/LMNX-Deko3D/third_party/plume/plume_deko3d_commands.cpp
++++ b/LMNX-Deko3D/third_party/plume/plume_deko3d_commands.cpp
+@@ -9,11 +9,15 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <chrono>      // Twin Snakes Fase 22b (command-memory CRC timing)
+ #include <cinttypes>
+ #include <cmath>
+ #include <cstdarg>
+ #include <cstdio>
+ #include <cstring>
++#if defined(__ARM_FEATURE_CRC32)
++#include <arm_acle.h>  // Twin Snakes Fase 22b: __crc32d
++#endif
+ 
+ namespace plume {
+     DkImageFormat toDkFormat(RenderFormat format);
+@@ -37,6 +41,101 @@ namespace plume {
+ 
+     // ---- Deko3DCommandList
+ 
++    // Twin Snakes Fase 22b (config/vtx_audit, diagnostic): CRC32 of a command list's command memory blocks
++    // (memory[0..memoryUsed), whole blocks, CPU-uncached) when the list is submitted, and again when it is begun again
++    // or destroyed: both run only after the list's last submission has finished (see the comment in begin), so a
++    // difference is command memory that changed while the GPU owned it. Off unless gpu_deko.cpp turns it on. Kept in
++    // this file, as a side table keyed by the list, because plume_deko3d.h is part of the shader cache identity.
++    static std::atomic<bool> g_cmdAudit{false};
++    static std::atomic<uint64_t> g_cmdAuditSubmits{0}, g_cmdAuditChecked{0}, g_cmdAuditChanged{0}, g_cmdAuditNs{0};
++    struct CmdAuditEntry { const void *list; uint64_t submit; uint32_t crc; uint32_t blocks; };
++    static std::mutex g_cmdAuditMutex;
++    static std::vector<CmdAuditEntry> g_cmdAuditTable;
++    static uint64_t g_cmdAuditSerial = 0;
++
++    static uint32_t cmdAuditCrc(const Deko3DCommandList *cl, uint32_t *blocks) {
++        uint32_t c = 0xFFFFFFFFu;
++        const size_t n = std::min(cl->memoryUsed, cl->memory.size());
++        for (size_t b = 0; b < n; ++b) {
++            const uint8_t *p = static_cast<const uint8_t *>(dkMemBlockGetCpuAddr(cl->memory[b].first));
++            size_t bytes = cl->memory[b].second;
++            if (!p) continue;
++#if defined(__ARM_FEATURE_CRC32)
++            for (; bytes >= 8; p += 8, bytes -= 8) { uint64_t v; std::memcpy(&v, p, 8); c = __crc32d(c, v); }
++            for (; bytes; ++p, --bytes) c = __crc32b(c, *p);
++#else
++            for (; bytes; ++p, --bytes) { c ^= *p; for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u))); }
++#endif
++        }
++        if (blocks) *blocks = uint32_t(n);
++        return ~c;
++    }
++
++    static uint64_t cmdAuditNow() {
++        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
++            std::chrono::steady_clock::now().time_since_epoch()).count());
++    }
++
++    // executeCommandLists: the list as it goes to the GPU.
++    static void cmdAuditSubmit(const Deko3DCommandList *cl) {
++        const uint64_t t0 = cmdAuditNow();
++        uint32_t blocks = 0;
++        const uint32_t crc = cmdAuditCrc(cl, &blocks);
++        std::lock_guard<std::mutex> lock(g_cmdAuditMutex);
++        const uint64_t serial = ++g_cmdAuditSerial;
++        bool found = false;
++        for (auto &e : g_cmdAuditTable)
++            if (e.list == cl) { e = {cl, serial, crc, blocks}; found = true; break; }
++        if (!found && g_cmdAuditTable.size() < 256) g_cmdAuditTable.push_back({cl, serial, crc, blocks});
++        g_cmdAuditSubmits.fetch_add(1, std::memory_order_relaxed);
++        g_cmdAuditNs.fetch_add(cmdAuditNow() - t0, std::memory_order_relaxed);
++    }
++
++    // begin() and the destructor: the list's last submission has finished; compare, and forget the entry.
++    static void cmdAuditCheck(const Deko3DCommandList *cl) {
++        CmdAuditEntry e{};
++        {
++            std::lock_guard<std::mutex> lock(g_cmdAuditMutex);
++            auto it = std::find_if(g_cmdAuditTable.begin(), g_cmdAuditTable.end(),
++                                   [cl](const CmdAuditEntry &x) { return x.list == cl; });
++            if (it == g_cmdAuditTable.end()) return;
++            e = *it;
++            g_cmdAuditTable.erase(it);
++        }
++        const uint64_t t0 = cmdAuditNow();
++        uint32_t blocks = 0;
++        const uint32_t crc = cmdAuditCrc(cl, &blocks);
++        g_cmdAuditChecked.fetch_add(1, std::memory_order_relaxed);
++        if (crc != e.crc || blocks != e.blocks) {
++            const uint64_t n = g_cmdAuditChanged.fetch_add(1, std::memory_order_relaxed) + 1;
++            if (n <= 32 || (n & (n - 1)) == 0)
++                std::fprintf(stderr, "[vaudit] cmd-crc-changed submit=%llu list=%p blocks=%u->%u crc=%08X->%08X (#%llu): the "
++                             "command memory changed between its submission and the end of that submission on the GPU\n",
++                             (unsigned long long)e.submit, static_cast<const void *>(cl), e.blocks, blocks, e.crc, crc,
++                             (unsigned long long)n);
++        }
++        g_cmdAuditNs.fetch_add(cmdAuditNow() - t0, std::memory_order_relaxed);
++    }
++
++    // Fase 22d (MGS, config/dbg_rast_rebind): the rasterizer state group is bound at every pipeline bind, never elided.
++    static std::atomic<bool> g_rastRebind{false};
++    void Deko3DRastRebindSet(bool on);
++    void Deko3DRastRebindSet(bool on) { g_rastRebind.store(on, std::memory_order_relaxed); }
++
++    void Deko3DCmdAuditSet(bool on);
++    void Deko3DCmdAuditSet(bool on) {
++        g_cmdAudit.store(on, std::memory_order_relaxed);
++        if (!on) { std::lock_guard<std::mutex> lock(g_cmdAuditMutex); g_cmdAuditTable.clear(); }
++    }
++    void Deko3DCmdAuditStats(uint64_t *four);
++    void Deko3DCmdAuditStats(uint64_t *four) {
++        if (!four) return;
++        four[0] = g_cmdAuditSubmits.load(std::memory_order_relaxed);
++        four[1] = g_cmdAuditChecked.load(std::memory_order_relaxed);
++        four[2] = g_cmdAuditChanged.load(std::memory_order_relaxed);
++        four[3] = g_cmdAuditNs.load(std::memory_order_relaxed);
++    }
++
+     static void addMemoryCallback(void *user, DkCmdBuf, size_t minimum) {
+         static_cast<Deko3DCommandList *>(user)->addMemory(minimum);
+     }
+@@ -52,6 +151,7 @@ namespace plume {
+     Deko3DCommandList::~Deko3DCommandList() {
+         if (device->queue)
+             esperarColaAcotada(device->queue);
++        if (g_cmdAudit.load(std::memory_order_relaxed)) cmdAuditCheck(this);   // Twin Snakes Fase 22b: no stale entry
+         if (cmd)
+             dkCmdBufDestroy(cmd);
+         for (auto &m : memory)
+@@ -95,6 +195,7 @@ namespace plume {
+     }
+ 
+     void Deko3DCommandList::begin() {
++        if (g_cmdAudit.load(std::memory_order_relaxed)) cmdAuditCheck(this);   // Twin Snakes Fase 22b, before the rewind
+         // The application waited for this list's last submission (as Vulkan requires before a reset): its command and
+         // transient memory is free again. dkCmdBufClear rewinds into the memory fed last, so the first block is fed
+         // explicitly (SwitchWakerHD: deko3d 0.5.0's clear keeps the old position).
+@@ -207,6 +308,20 @@ namespace plume {
+         }
+     }
+ 
++    // Twin Snakes Fase 19 (config/fix_rt_read_full, config/fix_rt_read_l2; set by lmnx::crearBackend, declared there and
++    // not in plume_deko3d.h, which is part of the shader cache identity). A texture that was a render target and is
++    // READ next (sampled by a draw, or the source of a copy-engine copy) only got a fragment barrier with the NoWFI
++    // texture-cache invalidation (sampling), or a full barrier with no invalidation at all (copy source).
++    //   1: such a transition is a full barrier with the image cache dropped (the waiting variant of the invalidate);
++    //   2: the same, and the GPU L2 flushed and dropped too (DkInvalidateFlags_L2Cache: L2_FLUSH_DIRTY, then
++    //      L2_SYSMEM_INVALIDATE), so what the 3D engine wrote is in memory before another engine reads it.
++    static int g_rtReadSync = 0;
++    static std::atomic<uint64_t> g_rtReadSyncs{0};
++    void Deko3DSetRtReadSync(int level);
++    void Deko3DSetRtReadSync(int level) { g_rtReadSync = level; }
++    uint64_t Deko3DRtReadSyncs();
++    uint64_t Deko3DRtReadSyncs() { return g_rtReadSyncs.load(std::memory_order_relaxed); }
++
+     void Deko3DCommandList::barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) {
+         // Image layouts do not exist in deko3d: a barrier is an ordering of the GPU's work and an invalidation of its
+         // caches. Rendering and compute before sampling: Fragments / Primitives with the texture cache dropped
+@@ -234,6 +349,17 @@ namespace plume {
+                 continue;
+             }
+             ++texturasEfectivas;
++            // Twin Snakes Fase 19: rendered into last, read next (see g_rtReadSync above).
++            if (g_rtReadSync && anterior != estadosTexturas.end() &&
++                (anterior->second == RenderTextureLayout::COLOR_WRITE || anterior->second == RenderTextureLayout::DEPTH_WRITE) &&
++                (t.layout == RenderTextureLayout::SHADER_READ || t.layout == RenderTextureLayout::DEPTH_READ ||
++                 t.layout == RenderTextureLayout::GENERAL || t.layout == RenderTextureLayout::COPY_SOURCE ||
++                 t.layout == RenderTextureLayout::RESOLVE_SOURCE)) {
++                copy = true;   // a full barrier
++                invalidate |= DkInvalidateFlags_Image;
++                if (g_rtReadSync >= 2) invalidate |= DkInvalidateFlags_L2Cache;
++                g_rtReadSyncs.fetch_add(1, std::memory_order_relaxed);
++            }
+             if(anterior==estadosTexturas.end())copy=true;
+             else switch(anterior->second) {
+             case RenderTextureLayout::COPY_SOURCE:
+@@ -491,11 +617,16 @@ namespace plume {
+             return;
+         }
+         const Deko3DGraphicsPipeline *p = static_cast<const Deko3DGraphicsPipeline *>(base);
+-        if (p == graphicsPipeline)
++        if (p == graphicsPipeline) {
++            if (g_rastRebind.load(std::memory_order_relaxed) && p->valid)   // Fase 22d: same pipeline again, state again
++                dkCmdBufBindRasterizerState(cmd, &p->rasterizer);
+             return;
++        }
+         graphicsPipeline = p;
+         if (!p->valid)
+             return;
++        if (g_rastRebind.load(std::memory_order_relaxed))   // Fase 22d: bound at every pipeline bind, never elided
++            dkCmdBufBindRasterizerState(cmd, &p->rasterizer);
+         // banjo-nx (2026-10-19): a load and a store (a lost count is possible between two recording threads), not
+         // an exclusive read-modify-write loop: the A57 has no LSE atomics.
+         auto bump = [](std::atomic<uint64_t> &c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); };
+@@ -1278,6 +1409,7 @@ namespace plume {
+         for (uint32_t i = 0; i < count; i++) {
+             const Deko3DCommandList *cl = static_cast<const Deko3DCommandList *>(commandLists[i]);
+             if(!cl)continue;
++            if (g_cmdAudit.load(std::memory_order_relaxed)) cmdAuditSubmit(cl);   // Twin Snakes Fase 22b, before the GPU sees it
+             const auto enviar=[&](DkCmdList lista) {
+                 GetDeko3DStats().segmentosEnviados.fetch_add(1,std::memory_order_relaxed);
+                 // Flush before feeding more GPFIFO entries. The SDK aborts
+diff --git a/LMNX-Deko3D/third_party/plume/plume_render_interface_types.h b/LMNX-Deko3D/third_party/plume/plume_render_interface_types.h
+index fa0c450..eb3fd7e 100644
+--- a/LMNX-Deko3D/third_party/plume/plume_render_interface_types.h
++++ b/LMNX-Deko3D/third_party/plume/plume_render_interface_types.h
+@@ -907,6 +907,9 @@ namespace plume {
+         RenderHeapType heapType = RenderHeapType::UNKNOWN;
+         RenderBufferFlags flags = RenderBufferFlag::NONE;
+         bool committed = false;
++        // Fase 48 (deko3d only): memory owned by the caller (0x1000 aligned, size a multiple of 0x1000) that the buffer
++        // wraps instead of allocating; never freed by the buffer. Other back ends ignore it.
++        void *externalStorage = nullptr;
+ 
+         RenderBufferDesc() = default;
+ 
 diff --git a/LMNX-Deko3D/third_party/uam/mesa-imported/codegen/nv50_ir_target_nvc0.cpp b/LMNX-Deko3D/third_party/uam/mesa-imported/codegen/nv50_ir_target_nvc0.cpp
 index 55a3a28..583d3a2 100644
 --- a/LMNX-Deko3D/third_party/uam/mesa-imported/codegen/nv50_ir_target_nvc0.cpp

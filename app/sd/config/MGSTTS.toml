@@ -1,0 +1,79 @@
+# MGSTTS.toml - port menu settings, written by SAVE AND CLOSE / SAVE TO CONFIG.
+# Format of the standard port menu (modelo-menu-port/codigo/cvars.toml.exemplo).
+
+# Profile: default or performance.
+mgs_perfil = "default"
+# Values saved by the user over each profile's factory values ("key=value;key=value"). Empty = factory values.
+# Keys: neblina, indireta.
+mgs_perfil_default = ""
+mgs_perfil_performance = ""
+# FPS counter at the top left. Live.
+mgs_contador_fps = true
+# Docked output (swapchain height): 1440 (experimental), 1080, 900, 720, 612, 540, 480, 528 (640x528), 448 (512x448). Restart.
+mgs_resolucao_saida_tv = "480"
+# Handheld output (swapchain height): 1080 (experimental), 720, 612, 540, 480, 528 (640x528), 448 (512x448). Restart.
+mgs_resolucao_saida_portatil = "528"
+# Internal resolution: original (the game draws its scene at 512x448, as on the GameCube; never above it).
+mgs_resolucao_interna = "original"
+# Upscaler: 0 off, 1 bilinear, 2 bicubic, 3 CAS, 4 FSR1. Live.
+mgs_ampliador = "4"
+# Upscaler sharpness (CAS only): 0, 25, 50, 75, 100. Live.
+mgs_nitidez = "50"
+# Mini video window during gameplay: false (OFF), gif (short recording in a loop), low (drawn 1 frame in 6), true (ON, the game's own). Live.
+mgs_janela_video = "gif"
+# Image shape: 16x9 (stretched to fill the screen), 4x3 (the console's shape, bars on the sides). Live.
+mgs_formato_imagem = "16x9"
+# Slow motion scenes: true (every image shown, smooth trail), false (the console's own: 1 image in 3). Live.
+mgs_camera_lenta = "true"
+# Gyro aiming: off, aim (while the first person button is held or a scope is on screen). Live.
+mgs_giroscopio = "off"
+# Gyro sensitivity in percent. Live.
+mgs_giroscopio_sens = "50"
+# Gyro: horizontal turn reversed. Live.
+mgs_giroscopio_inv_x = "false"
+# Gyro: vertical turn reversed. Live.
+mgs_giroscopio_inv_y = "false"
+# Mirror reflections: true (ON, the game's own), low (models only), false (OFF). Live.
+mgs_reflexos = "low"
+# FPS limit: solto (50-60, the region rate), 30, 30full (30 images, game at full speed: 2 logic steps per image). Live.
+mgs_limite_fps = "solto"
+# Performance details under the FPS counter (the [prof] split, ms per second). Live.
+mgs_detalhes_desempenho = false
+# Press both sticks (L3 + R3) to capture the last frame and the performance numbers into log/capture. Live.
+mgs_diagnostico = true
+# Present in step with the screen. Live.
+vsync = true
+# Turns all sound off. Live.
+audio_mute = false
+# Official GPU boost: the system's 460.8 MHz handheld GPU profile (apm). Handheld only. Live.
+mgs_gpu_boost_oficial = true
+# The official GPU boost uses the profile with RAM 1600 (GPU 460 + RAM 1600). Live.
+mgs_boost_ram1600 = true
+# CPU boost ceiling (MHz), on demand by load: 0 off, 1224, 1428, 1581, 1785. Live.
+mgs_cpu_boost = "1785"
+# GPU boost ceiling (MHz), on demand by load: 0 off, 614, 768. Live.
+mgs_gpu_boost = "614"
+# Button mapping (CONTROLS tab): the Switch button that presses each GameCube input. Values: none, A, B, X, Y, L, R, ZL, ZR,
+# L3, R3, Up, Down, Left, Right, Plus, Minus. The menu chord (+ and -) always opens the menu. Live.
+mgs_pad_a = "A"
+mgs_pad_b = "B"
+mgs_pad_x = "X"
+mgs_pad_y = "Y"
+mgs_pad_z = "R"
+mgs_pad_pausa = "Plus"
+mgs_pad_codec = "Minus"
+mgs_pad_cima = "Up"
+mgs_pad_baixo = "Down"
+mgs_pad_esquerda = "Left"
+mgs_pad_direita = "Right"
+mgs_pad_gatilho_l = "ZL"
+mgs_pad_gatilho_r = "ZR"
+mgs_pad_gatilho_l_leve = "L"
+mgs_pad_gatilho_r_leve = "L3"
+
+# ---- (R) options: switch files in this folder, read once at boot. The files are the truth. ----
+# mgs_neblina = true   (file no_fog present = false)
+# mgs_textura_indireta = true   (file no_indirect present = false)
+# mgs_gx_jogo = false   (file gx_inline present = true)
+# mgs_xf_cpu = false   (file xf_cpu present = true)
+# mgs_log_arquivo = false   (file no_log present = true)

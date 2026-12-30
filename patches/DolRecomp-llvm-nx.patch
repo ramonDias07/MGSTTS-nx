@@ -1,0 +1,2121 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index fdd7273..203399a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -103,6 +103,9 @@ if(DOLRECOMP_ENABLE_LLVM)
+         src/backend/llvm/passes.cpp
+         src/backend/llvm/branch_targets.cpp
+         src/backend/llvm/control_flow.cpp
++        src/backend/llvm/indirect_call.cpp
++        src/backend/llvm/native_return.cpp
++        src/backend/llvm/native_rfi.cpp
+         src/backend/llvm/emitter.cpp
+         src/backend/llvm/native_wrapper.cpp
+         src/backend/llvm/modern_wrapper.cpp
+@@ -114,6 +117,7 @@ if(DOLRECOMP_ENABLE_LLVM)
+         src/backend/llvm/cache_control.cpp
+         src/backend/llvm/instruction_service.cpp
+         src/backend/llvm/memory.cpp
++        src/backend/llvm/memory_fast.cpp
+         src/backend/llvm/memory_service.cpp
+         src/backend/llvm/memory_fallback.cpp
+         src/backend/llvm/register_state.cpp
+@@ -128,6 +132,7 @@ if(DOLRECOMP_ENABLE_LLVM)
+         src/backend/llvm/runtime.cpp
+         src/backend/llvm/floating_point.cpp
+         src/backend/llvm/fp_native.cpp
++        src/backend/llvm/fp_native2.cpp
+         src/backend/llvm/fp_fixups.cpp
+         src/backend/llvm/fpr_state.cpp
+         src/backend/llvm/paired_single.cpp
+@@ -238,6 +243,7 @@ file(GLOB DOLRECOMP_CODEGEN_SOURCES CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/*.h"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/llvm/*.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/llvm/*.h"
++    "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/llvm/*.inc"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/ir/*.c"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/ir/*.h")
+ list(SORT DOLRECOMP_CODEGEN_SOURCES)
+@@ -512,6 +518,28 @@ if(DOLRECOMP_ENABLE_LLVM)
+         tests/paired_single_test.c ${DOLRECOMP_TEST_OBJECT})
+     target_link_libraries(paired_single_test PRIVATE dr_cpu)
+     add_test(NAME paired_single COMMAND paired_single_test)
++    # FASTMEM (Twin Snakes port, 22/11/2026): DolLLVMOptions::fastmem_low_base.
++    add_executable(llvm_fastmem_fixture tests/llvm_fastmem_fixture.cpp)
++    target_link_libraries(llvm_fastmem_fixture PRIVATE dr_llvm)
++    set(DOLRECOMP_FASTMEM_OBJECT ${CMAKE_CURRENT_BINARY_DIR}/fastmem_execute.o)
++    add_custom_command(
++        OUTPUT ${DOLRECOMP_FASTMEM_OBJECT}
++        BYPRODUCTS ${DOLRECOMP_FASTMEM_OBJECT}.ll
++            ${DOLRECOMP_FASTMEM_OBJECT}.a57 ${DOLRECOMP_FASTMEM_OBJECT}.a57.ll
++            ${DOLRECOMP_FASTMEM_OBJECT}.a57.plain
++            ${DOLRECOMP_FASTMEM_OBJECT}.a57.plain.ll
++            ${DOLRECOMP_FASTMEM_OBJECT}.a57.noresv
++            ${DOLRECOMP_FASTMEM_OBJECT}.a57.noresv.ll
++        COMMAND llvm_fastmem_fixture ${DOLRECOMP_FASTMEM_OBJECT}
++        DEPENDS llvm_fastmem_fixture
++        VERBATIM
++    )
++    set_source_files_properties(${DOLRECOMP_FASTMEM_OBJECT}
++        PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
++    add_executable(llvm_fastmem_test
++        tests/llvm_fastmem_test.c ${DOLRECOMP_FASTMEM_OBJECT})
++    target_link_libraries(llvm_fastmem_test PRIVATE dr_cpu)
++    add_test(NAME llvm_fastmem COMMAND llvm_fastmem_test)
+     add_executable(llvm_backend_bench
+         benchmarks/llvm_backend_bench.c
+         ${DOLRECOMP_TEST_OBJECT}
+diff --git a/src/app/pipeline.c b/src/app/pipeline.c
+index 455fb83..1790621 100644
+--- a/src/app/pipeline.c
++++ b/src/app/pipeline.c
+@@ -237,20 +237,37 @@ static u64 hash_bytes(u64 hash, const void* data, size_t size) {
+     return hash;
+ }
+ 
++/* MGS 13/12: the job key used to re-read and re-hash the whole profile
++ * (37 MB) for every chunk, serially on the main thread before dispatch
++ * (~1 core, 550 MB/s of reads, for minutes). Hash the file once per path and
++ * fold the 64-bit digest into each key. Called only from the serial job
++ * setup loop. Only cache keys change (one cold run); code is identical. */
+ static u64 hash_file_contents(u64 hash, const char* path) {
++    static char cached_path[1024];
++    static u64 cached_digest;
++    static int cached_ok;
+     if (!path || !path[0])
+         return hash;
+-    FILE* file = fopen(path, "rb");
+-    if (!file)
+-        return hash_bytes(hash, path, strlen(path));
+-    unsigned char bytes[4096];
+-    size_t count;
+-    while ((count = fread(bytes, 1, sizeof(bytes), file)) != 0)
+-        hash = hash_bytes(hash, bytes, count);
+-    fclose(file);
+-    return hash;
++    if (!cached_ok || strcmp(cached_path, path) != 0) {
++        FILE* file = fopen(path, "rb");
++        if (!file)
++            return hash_bytes(hash, path, strlen(path));
++        static unsigned char bytes[1u << 20];
++        u64 digest = 1469598103934665603ull;
++        size_t count;
++        while ((count = fread(bytes, 1, sizeof(bytes), file)) != 0)
++            digest = hash_bytes(digest, bytes, count);
++        fclose(file);
++        snprintf(cached_path, sizeof(cached_path), "%s", path);
++        cached_digest = digest;
++        cached_ok = 1;
++    }
++    return hash_bytes(hash, &cached_digest, sizeof(cached_digest));
+ }
+ 
++static u32 llvm_fastmem_low_base(void);
++static int llvm_no_reservation(void);
++
+ static u64 llvm_job_hash(const LLVMChunkJob* job) {
+     u64 hash = 1469598103934665603ull;
+     hash =
+@@ -304,6 +321,7 @@ static u64 llvm_job_hash(const LLVMChunkJob* job) {
+             "DOLRECOMP_LLVM_OPT_LEVEL", "DOLRECOMP_NO_THINLTO",
+             "DOLRECOMP_ENTER_TRAP_POINTS", "DOLRECOMP_ENTER_DATA_REFS",
+             "DOLRECOMP_GUARDED_ENTRIES", "DOLRECOMP_EXTERNAL_RANGES",
++            "DOLRECOMP_FASTMEM", "DOLRECOMP_NO_RESERVATION",
+         };
+         size_t k;
+         for (k = 0; k < sizeof switches / sizeof switches[0]; ++k) {
+@@ -319,6 +337,8 @@ static u64 llvm_job_hash(const LLVMChunkJob* job) {
+     target_options.target_profile = job->target_profile;
+     target_options.native_abi_policy = job->native_abi_policy;
+     target_options.runtime = job->runtime;
++    target_options.fastmem_low_base = llvm_fastmem_low_base();
++    target_options.no_reservation = llvm_no_reservation();
+     if (dolllvm_effective_triple(&target_options, triple, sizeof(triple)))
+         hash = hash_bytes(hash, triple, strlen(triple));
+     char codegen[1024];
+@@ -701,6 +721,37 @@ static u32* collect_llvm_entry_points(const LoadedCodeSection* sections,
+     return points;
+ }
+ 
++/* FASTMEM (Twin Snakes port, 22/11/2026). DOLRECOMP_FASTMEM=1 makes every
++ * guest load/store check its base register once and reach memory through one
++ * flat host block [low window][MEM1] (see backend/llvm/memory.cpp). The low
++ * window is the second direct window, DOLRECOMP_MEM2_BASE with bit 30 set, and
++ * has to end exactly at 0x80000000 (Twin Snakes: 0x3E000000 -> 0x7E000000,
++ * 32 MB). The runtime must allocate that window immediately before MEM1.
++ * DOLRECOMP_NO_RESERVATION=1 drops the lwarx-reservation clear of plain
++ * stores; only for programs without lwarx. */
++static u32 llvm_fastmem_low_base(void) {
++    const char* fast = getenv("DOLRECOMP_FASTMEM");
++    if (!fast || !fast[0] || fast[0] == '0')
++        return 0;
++    const char* mem2 = getenv("DOLRECOMP_MEM2_BASE");
++    u32 base = (mem2 && mem2[0]) ? (u32)strtoul(mem2, NULL, 0) : 0;
++    if (base < 0x30000000u || base >= 0x40000000u || (base & 0xFFFFu)) {
++        static int warned;
++        if (!warned) {
++            warned = 1;
++            fprintf(stderr, "warning: DOLRECOMP_FASTMEM needs DOLRECOMP_MEM2_BASE "
++                            "in 0x30000000..0x3FFF0000 (64 KB aligned); fastmem off\n");
++        }
++        return 0;
++    }
++    return base | 0x40000000u;
++}
++
++static int llvm_no_reservation(void) {
++    const char* value = getenv("DOLRECOMP_NO_RESERVATION");
++    return value && value[0] && value[0] != '0';
++}
++
+ static int llvm_cache_dir(char* path, size_t size) {
+     const char* configured = getenv("DOLRECOMP_LLVM_CACHE");
+     if (configured && (!configured[0] || strcmp(configured, "off") == 0))
+@@ -818,6 +869,8 @@ static int emit_llvm_chunk_job(const void* data, void* user) {
+     options.fixed_memory_layout = 1;
+     options.ram_size = job->ram_size;
+     options.mem2_size = job->mem2_size;
++    options.fastmem_low_base = llvm_fastmem_low_base();
++    options.no_reservation = llvm_no_reservation();
+     /* DOLRECOMP_LLVM_OPT_LEVEL=0..3 (default 3). Twin Snakes' rule is -O2
+      * for generated code, and a player's first build is paid in the
+      * optimiser's time (HANDOFF F369). */
+diff --git a/src/backend/llvm/branch_targets.cpp b/src/backend/llvm/branch_targets.cpp
+index be6846b..572ba6b 100644
+--- a/src/backend/llvm/branch_targets.cpp
++++ b/src/backend/llvm/branch_targets.cpp
+@@ -225,6 +225,7 @@ BasicBlock *FunctionEmitter::exitDestination(u32 pc) {
+   BasicBlock *exit = BasicBlock::Create(context_, "side_exit", function_);
+   IRBuilderBase::InsertPoint saved = builder_.saveIP();
+   builder_.SetInsertPoint(exit);
++  tagExit(DOLRECOMP_EXIT_SIDE);
+   sideExit(pc);
+   builder_.restoreIP(saved);
+   return exit;
+diff --git a/src/backend/llvm/control_flow.cpp b/src/backend/llvm/control_flow.cpp
+index 1a578c0..9f3916f 100644
+--- a/src/backend/llvm/control_flow.cpp
++++ b/src/backend/llvm/control_flow.cpp
+@@ -1,8 +1,14 @@
+ #include "backend/llvm/emitter.h"
+ #include "cpu/cpu.h"
+ 
++#include <cstdlib>
++
+ #include <llvm/IR/BasicBlock.h>
++#include <llvm/IR/Constants.h>
++#include <llvm/IR/DerivedTypes.h>
+ #include <llvm/IR/Function.h>
++#include <llvm/IR/GlobalVariable.h>
++#include <llvm/IR/Intrinsics.h>
+ #include <llvm/IR/Module.h>
+ #include <llvm/Support/Format.h>
+ #include <llvm/Support/raw_ostream.h>
+@@ -108,6 +114,7 @@ void FunctionEmitter::emitFallbackHandler() {
+   builder_.CreateCondBr(builder_.CreateICmpEQ(exception, builder_.getInt32(0)),
+                         resume, done);
+   builder_.SetInsertPoint(done);
++  tagExit(DOLRECOMP_EXIT_FALLBACK);
+   returnFromBody();
+ 
+   builder_.SetInsertPoint(resume);
+@@ -188,23 +195,17 @@ bool FunctionEmitter::emitTerminator(const DolIRTerminator &term,
+         settleCycles();
+       returnNative(target);
+     } else {
+-      for (u32 slot = 0; slot < DOLIR_STATE_COUNT; slot++) {
+-        if (dirty_[slot]) {
+-          auto stateSlot = static_cast<DolIRStateSlot>(slot);
+-          storeContext(stateSlot,
+-                       builder_.CreateLoad(type(dolir_state_type(stateSlot)),
+-                                           state_[slot]));
+-        }
+-      }
+-      storeContext(DOLIR_STATE_PC, target);
+-      Value *downcount =
+-          loadOffset(Type::getInt64Ty(context_), offsetof(CPUState, downcount));
+-      Value *cycles = builder_.CreateLoad(Type::getInt64Ty(context_), cycles_);
+-      builder_.CreateStore(builder_.CreateSub(downcount, cycles),
+-                           bytePtr(offsetof(CPUState, downcount)));
+-      builder_.CreateStore(builder_.getInt64(0), cycles_);
+-      builder_.CreateStore(builder_.getInt64(0), pending_cycles_);
+-      returnFromBody();
++      const DolIRBlock &self =
++          source_.blocks[(term.guest_pc - source_.guest_start) / 4u];
++      const bool viaCtr = ((self.raw >> 1) & 0x3FFu) == 528u; // bcctr; bclr = 16
++      const bool eligible = nativeIndirectWanted() && !modern_runtime_ &&
++                            (term.linked || viaCtr); // never plain blr
++      if (eligible)
++        emitNativeIndirect(term, target, term.linked ? 0 : 1);
++      else if (!term.linked && !viaCtr && nativeReturnWanted() && !modern_runtime_)
++        emitNativeReturn(term, target); // fase39 A: plain blr
++      else
++        emitIndirectExit(target, DOLRECOMP_EXIT_BLR);
+     }
+     return true;
+   }
+@@ -226,6 +227,7 @@ bool FunctionEmitter::emitTerminator(const DolIRTerminator &term,
+     }
+     return true;
+   case DOLIR_TERM_SYSTEM_CALL: {
++    tagExit(DOLRECOMP_EXIT_SC);
+     if (modern_runtime_) {
+       sideExit(term.guest_pc, 2);
+       return true;
+@@ -242,6 +244,9 @@ bool FunctionEmitter::emitTerminator(const DolIRTerminator &term,
+     return true;
+   }
+   case DOLIR_TERM_RFI: {
++    const bool tail = nativeRfiWanted() && !modern_runtime_ && !native_abi_;
++    if (!tail) // fase39 D2: the tail tags its own exits
++      tagExit(DOLRECOMP_EXIT_RFI);
+     if (modern_runtime_) {
+       sideExit(term.guest_pc, 2);
+       return true;
+@@ -253,6 +258,10 @@ bool FunctionEmitter::emitTerminator(const DolIRTerminator &term,
+                                       Type::getInt32Ty(context_)},
+                                      false));
+     builder_.CreateCall(callee, {ctx_, builder_.getInt32(term.guest_pc)});
++    if (tail) {
++      emitNativeRfi();
++      return true;
++    }
+     returnFromBody();
+     return true;
+   }
+diff --git a/src/backend/llvm/emitter.cpp b/src/backend/llvm/emitter.cpp
+index 6e44b85..cd9d0c4 100644
+--- a/src/backend/llvm/emitter.cpp
++++ b/src/backend/llvm/emitter.cpp
+@@ -34,7 +34,9 @@ FunctionEmitter::FunctionEmitter(LLVMContext &context, Module &module,
+       state_in_memory_(options.state_in_memory != 0),
+       modern_runtime_(options.runtime == DOLLLVM_RUNTIME_MODERNGEKKO),
+       expected_ram_size_(options.ram_size),
+-      expected_mem2_size_(options.mem2_size) {
++      expected_mem2_size_(options.mem2_size),
++      fastmem_low_base_(options.fastmem_low_base),
++      no_reservation_(options.no_reservation != 0) {
+   const Triple triple(module_.getTargetTriple());
+   intrinsic_escapes_ = triple.isX86() && !modern_runtime_;
+   cold_escapes_ = modern_runtime_ || intrinsic_escapes_ ||
+diff --git a/src/backend/llvm/emitter.h b/src/backend/llvm/emitter.h
+index 1cd1434..5c77465 100644
+--- a/src/backend/llvm/emitter.h
++++ b/src/backend/llvm/emitter.h
+@@ -1,13 +1,10 @@
+ #ifndef DOLRECOMP_LLVM_EMITTER_H
+ #define DOLRECOMP_LLVM_EMITTER_H
+-
+ #include "backend/llvm/llvm_backend.h"
+-
+ #include <array>
+ #include <cstddef>
+ #include <string>
+ #include <vector>
+-
+ #include <llvm/ADT/ArrayRef.h>
+ #include <llvm/ADT/StringRef.h>
+ #include <llvm/IR/CallingConv.h>
+@@ -178,13 +175,16 @@ private:
+   llvm::Value *emitRuntimeBoundary(const DolIRInstruction &instruction);
+   void emitExactFloat(u64 descriptor);
+   bool emitNativeExactFloat(DolIRExactFloat op, u32 d, u32 a, u32 b, u32 c);
++  bool emitNativeCompare(u32 crfd, u32 a, u32 b, bool ordered);
++  bool emitNativeFma(u32 d, u32 a, u32 b, u32 c, bool single, bool subtract, bool negative, llvm::Value *old);
+   void emitExactPaired(u64 descriptor);
+   llvm::Value *emitPSQ(const DolIRInstruction &instruction);
+   llvm::Value *emitPSQLoad(const DolIRInstruction &, llvm::Value *, llvm::Value *, llvm::Value *);
+   llvm::Value *emitKnownPSQ(const DolIRInstruction &instruction, u32 type, s32 scale);
+   void emitStoreConditional(const DolIRInstruction &instruction);
+   llvm::Value *emitFPAvailable(u32 pc);
+-
++#include "backend/llvm/memory_fast.inc" // fastmem (Twin Snakes port)
++#include "backend/llvm/indirect_call.inc" // native indirect calls (fase 38)
+   llvm::Value *normalizeAddress(llvm::Value *address);
+   llvm::Value *provenMemoryPointer(const DolIRInstruction &instruction,
+                                    llvm::Value *address, u32 width,
+diff --git a/src/backend/llvm/exits.cpp b/src/backend/llvm/exits.cpp
+index e8ccf36..7ddd6c1 100644
+--- a/src/backend/llvm/exits.cpp
++++ b/src/backend/llvm/exits.cpp
+@@ -7,7 +7,6 @@
+ #include <llvm/IR/Module.h>
+ #include "backend/llvm/entry_guard.h"
+ namespace dolllvm {
+-
+ using namespace llvm;
+ 
+ void FunctionEmitter::emitEntry() {
+@@ -101,10 +100,11 @@ void FunctionEmitter::emitEntry() {
+                     builder_.getInt32(source_.guest_end)});
+   }
+   canEnter = builder_.CreateCall(expect, {canEnter, builder_.getTrue()});
+-  BasicBlock *intercept =
+-      BasicBlock::Create(context_, "interception_exit", function_);
++  BasicBlock *intercept = BasicBlock::Create(context_, "interception_exit", function_);
+   builder_.CreateCondBr(canEnter, nativeEntry, intercept);
+   builder_.SetInsertPoint(intercept);
++  emitPatchInline(); // fase39 D1: no-op unless DOLRECOMP_PATCH_INLINE=1
++  tagExit(DOLRECOMP_EXIT_INTERCEPT);
+   if (modern_runtime_)
+     builder_.CreateStore(builder_.getInt32(4),
+                          builder_.CreateStructGEP(chainType(), chain_, 7));
+diff --git a/src/backend/llvm/floating_point.cpp b/src/backend/llvm/floating_point.cpp
+index 9e97623..40cfd7a 100644
+--- a/src/backend/llvm/floating_point.cpp
++++ b/src/backend/llvm/floating_point.cpp
+@@ -12,6 +12,7 @@ namespace dolllvm {
+ 
+ using namespace llvm;
+ 
++
+ void FunctionEmitter::emitExactFloat(u64 descriptor) {
+   auto op = static_cast<DolIRExactFloat>(descriptor & 0xFFu);
+   u32 d = (descriptor >> 8) & 0xFFu;
+@@ -27,10 +28,15 @@ void FunctionEmitter::emitExactFloat(u64 descriptor) {
+   };
+   Type *ptr = PointerType::getUnqual(context_);
+   Type *f64 = Type::getDoubleTy(context_);
+-  syncState(DOLIR_STATE_FPSCR);
++  // Fase 115: FPRF is materialized here (in the dominating block); the store of FPSCR to the context
++  // happens only on the paths that call a helper (native slow blocks and the helper paths below).
++  materializeFPRF();
+ 
+   if (op == DOLIR_EXACT_FCMPU || op == DOLIR_EXACT_FCMPO) {
+     auto crSlot = static_cast<DolIRStateSlot>(DOLIR_STATE_CR0 + crfd);
++    if (emitNativeCompare(crfd, a, b, op == DOLIR_EXACT_FCMPO))
++      return;
++    syncState(DOLIR_STATE_FPSCR);  // Fase 115: only before a helper call
+     syncState(crSlot);
+     auto callee = module_.getOrInsertFunction(
+         "ppc_fcmp", FunctionType::get(Type::getVoidTy(context_),
+@@ -56,6 +62,7 @@ void FunctionEmitter::emitExactFloat(u64 descriptor) {
+     return;
+ 
+   if (op >= DOLIR_EXACT_FADDS && op <= DOLIR_EXACT_FRSP) {
++    syncState(DOLIR_STATE_FPSCR);  // Fase 115: only before a helper call
+     const char *name = nullptr;
+     switch (op) {
+     case DOLIR_EXACT_FADDS:
+@@ -121,6 +128,7 @@ void FunctionEmitter::emitExactFloat(u64 descriptor) {
+     if (single)
+       reloadState(ps1Slot(d));
+   } else if (op == DOLIR_EXACT_FCTIW || op == DOLIR_EXACT_FCTIWZ) {
++    syncState(DOLIR_STATE_FPSCR);  // Fase 115: only before a helper call
+     AllocaInst *output = temporary(Type::getInt64Ty(context_), "fctiw.result");
+     builder_.CreateStore(
+         builder_.CreateBitCast(old, Type::getInt64Ty(context_)), output);
+@@ -136,6 +144,7 @@ void FunctionEmitter::emitExactFloat(u64 descriptor) {
+     builder_.CreateStore(builder_.CreateSelect(success, converted, old),
+                          state_[destination]);
+   } else if (op == DOLIR_EXACT_FRES || op == DOLIR_EXACT_FRSQRTE) {
++    syncState(DOLIR_STATE_FPSCR);  // Fase 115: only before a helper call
+     AllocaInst *output = temporary(f64, "estimate.result");
+     builder_.CreateStore(old, output);
+     const char *name = op == DOLIR_EXACT_FRES ? "ppc_fres" : "ppc_frsqrte";
+@@ -159,6 +168,9 @@ void FunctionEmitter::emitExactFloat(u64 descriptor) {
+                     op == DOLIR_EXACT_FMSUBS || op == DOLIR_EXACT_FNMSUBS;
+     bool negative = op == DOLIR_EXACT_FNMADD || op == DOLIR_EXACT_FNMSUB ||
+                     op == DOLIR_EXACT_FNMADDS || op == DOLIR_EXACT_FNMSUBS;
++    if (emitNativeFma(d, a, b, c, single, subtract, negative, old))
++      return;
++    syncState(DOLIR_STATE_FPSCR);  // Fase 115: only before a helper call
+     AllocaInst *output = temporary(f64, "fma.result");
+     builder_.CreateStore(old, output);
+     auto callee = module_.getOrInsertFunction(
+diff --git a/src/backend/llvm/fp_native.cpp b/src/backend/llvm/fp_native.cpp
+index 68df5ca..45342e6 100644
+--- a/src/backend/llvm/fp_native.cpp
++++ b/src/backend/llvm/fp_native.cpp
+@@ -55,7 +55,9 @@ bool FunctionEmitter::emitNativeExactFloat(DolIRExactFloat op, u32 d, u32 a,
+     Value *cold = builder_.CreateICmpNE(
+         builder_.CreateAnd(fpscr, ConstantInt::get(i32, 0xFCu)),
+         ConstantInt::get(i32, 0u));
+-    if (op == DOLIR_EXACT_FMULS) {
++    // Fase 115: a C already exact in single precision is unchanged by the
++    // 25-bit rounding and cannot be a double denormal, so skip both.
++    if (op == DOLIR_EXACT_FMULS && !fp_exact_single_[c]) {
+       // force_25bit_c: round C to 25 significant bits, ties away (by adding
+       // the bit below the kept ones). Denormals shift the mask; cold.
+       Value *bits = builder_.CreateBitCast(right, i64);
+@@ -110,6 +112,7 @@ bool FunctionEmitter::emitNativeExactFloat(DolIRExactFloat op, u32 d, u32 a,
+       case DOLIR_EXACT_FMUL:  name = "ppc_fmul"; break;
+       default:                name = "ppc_fdiv"; break;
+       }
++      syncState(DOLIR_STATE_FPSCR);   // Fase 115
+       syncState(destination);
+       if (single)
+         syncState(ps1Slot(d));
+@@ -133,6 +136,8 @@ bool FunctionEmitter::emitNativeExactFloat(DolIRExactFloat op, u32 d, u32 a,
+     known_state_[destination] = nullptr;
+     if (single)
+       known_state_[ps1Slot(d)] = nullptr;
++    // Fase 115: both paths leave a single-rounded value in ps0 and ps1.
++    fp_exact_single_[d] = single;
+     return true;
+   }
+ 
+diff --git a/src/backend/llvm/fp_native2.cpp b/src/backend/llvm/fp_native2.cpp
+new file mode 100644
+index 0000000..f17c9ac
+--- /dev/null
++++ b/src/backend/llvm/fp_native2.cpp
+@@ -0,0 +1,206 @@
++#include <cstdlib>
++
++#include "backend/llvm/emitter.h"
++#include "cpu/cpu.h"
++
++#include <llvm/IR/BasicBlock.h>
++#include <llvm/IR/Constants.h>
++#include <llvm/IR/Function.h>
++#include <llvm/IR/Intrinsics.h>
++#include <llvm/IR/Module.h>
++
++namespace dolllvm {
++
++using namespace llvm;
++
++// Fase 76: inline fcmp/fma (same opt-in contract as DOLRECOMP_FP_NATIVE).
++// Function-local static: thread-safe for the -j emitter threads.
++static bool fpNative2() {
++  static const bool enabled = [] {
++    const char *env = getenv("DOLRECOMP_FP_NATIVE2");
++    return env && env[0] && env[0] != '0';
++  }();
++  return enabled;
++}
++
++bool FunctionEmitter::emitNativeCompare(u32 crfd, u32 a, u32 b, bool ordered) {
++  auto fprSlot = [](u32 reg) {
++    return static_cast<DolIRStateSlot>(DOLIR_STATE_FPR0 + reg);
++  };
++  Type *ptr = PointerType::getUnqual(context_);
++  Type *f64 = Type::getDoubleTy(context_);
++  auto crSlot = static_cast<DolIRStateSlot>(DOLIR_STATE_CR0 + crfd);
++  // Fase 76 (DOLRECOMP_FP_NATIVE2=1): ordered operands compare inline.
++  // ppc_fcmp only touches FPSCR's exception bits for a NaN operand; for
++  // anything else it writes FPCC and the CR field, which is exactly what
++  // the fast path does, so the result is bit-identical. NaN stays cold.
++  if (fpNative2() && !slotInMemory(crSlot) &&
++      !slotInMemory(DOLIR_STATE_FPSCR)) {
++    Type *i32 = Type::getInt32Ty(context_);
++    Value *left = stateValue(fprSlot(a));
++    Value *right = stateValue(fprSlot(b));
++    Value *fpscr = stateValue(DOLIR_STATE_FPSCR);
++    Value *unordered = builder_.CreateFCmpUNO(left, right);
++    Value *compare = builder_.CreateSelect(
++        builder_.CreateFCmpOLT(left, right), ConstantInt::get(i32, 8u),
++        builder_.CreateSelect(builder_.CreateFCmpOGT(left, right),
++                              ConstantInt::get(i32, 4u),
++                              ConstantInt::get(i32, 2u)));
++    BasicBlock *fast = BasicBlock::Create(context_, "fcmp.native", function_);
++    BasicBlock *slow = BasicBlock::Create(context_, "fcmp.exact", function_);
++    BasicBlock *join = BasicBlock::Create(context_, "fcmp.join", function_);
++    builder_.CreateCondBr(unordered, slow, fast);
++
++    builder_.SetInsertPoint(fast);
++    builder_.CreateStore(compare, state_[crSlot]);
++    builder_.CreateStore(
++        builder_.CreateOr(
++            builder_.CreateAnd(fpscr, ConstantInt::get(i32, ~(0xFu << 12))),
++            builder_.CreateShl(compare, 12u)),
++        state_[DOLIR_STATE_FPSCR]);
++    builder_.CreateBr(join);
++
++    builder_.SetInsertPoint(slow);
++    syncState(DOLIR_STATE_FPSCR);   // Fase 115
++    syncState(crSlot);
++    auto slowCallee = module_.getOrInsertFunction(
++        "ppc_fcmp", FunctionType::get(Type::getVoidTy(context_),
++                                      {ptr, Type::getInt8Ty(context_), f64,
++                                       f64, Type::getInt1Ty(context_)},
++                                      false));
++    builder_.CreateCall(slowCallee,
++                        {ctx_, builder_.getInt8(crfd), left, right,
++                         builder_.getInt1(ordered)});
++    reloadState(crSlot);
++    reloadState(DOLIR_STATE_FPSCR);
++    builder_.CreateBr(join);
++
++    builder_.SetInsertPoint(join);
++    known_state_[crSlot] = nullptr;
++    known_state_[DOLIR_STATE_FPSCR] = nullptr;
++    pending_fprf_ = nullptr;
++    return true;
++  }
++  return false;
++}
++
++bool FunctionEmitter::emitNativeFma(u32 d, u32 a, u32 b, u32 c, bool single,
++                                    bool subtract, bool negative, Value *old) {
++  auto fprSlot = [](u32 reg) {
++    return static_cast<DolIRStateSlot>(DOLIR_STATE_FPR0 + reg);
++  };
++  auto ps1Slot = [](u32 reg) {
++    return static_cast<DolIRStateSlot>(DOLIR_STATE_PS1_0 + reg);
++  };
++  Type *ptr = PointerType::getUnqual(context_);
++  Type *f64 = Type::getDoubleTy(context_);
++  DolIRStateSlot destination = fprSlot(d);
++  // Fase 76 (DOLRECOMP_FP_NATIVE2=1): the same arithmetic as ppc_fma, in
++  // the same order (C rounded to 25 bits for the single forms, one fused
++  // multiply-add in double, then rounded to single), without the FPSCR
++  // class/exception bookkeeping - the same contract as fp_native.cpp.
++  // Cold: FPSCR & 0xFC (enabled exceptions / non-IEEE), a denormal C on
++  // the single forms (shifted 25-bit mask), the single round-to-nearest
++  // tie pattern ppc_fma corrects, and any NaN result.
++  if (fpNative2() && !slotInMemory(destination) &&
++      !slotInMemory(DOLIR_STATE_FPSCR) &&
++      (!single || !slotInMemory(ps1Slot(d)))) {
++    Type *i64 = Type::getInt64Ty(context_);
++    Type *i32 = Type::getInt32Ty(context_);
++    Value *left = stateValue(fprSlot(a));
++    Value *multiplier = stateValue(fprSlot(c));
++    Value *addendIn = stateValue(fprSlot(b));
++    Value *fpscr = stateValue(DOLIR_STATE_FPSCR);
++    Value *cold = builder_.CreateICmpNE(
++        builder_.CreateAnd(fpscr, ConstantInt::get(i32, 0xFCu)),
++        ConstantInt::get(i32, 0u));
++    if (single) {
++      Value *bits = builder_.CreateBitCast(multiplier, i64);
++      Value *exponent = builder_.CreateAnd(
++          bits, ConstantInt::get(i64, 0x7FF0000000000000ull));
++      Value *fraction = builder_.CreateAnd(
++          bits, ConstantInt::get(i64, 0x000FFFFFFFFFFFFFull));
++      cold = builder_.CreateOr(
++          cold, builder_.CreateAnd(
++                    builder_.CreateICmpEQ(exponent, ConstantInt::get(i64, 0u)),
++                    builder_.CreateICmpNE(fraction, ConstantInt::get(i64, 0u))));
++      multiplier = builder_.CreateBitCast(
++          builder_.CreateAdd(
++              builder_.CreateAnd(bits,
++                                 ConstantInt::get(i64, 0xFFFFFFFFF8000000ull)),
++              builder_.CreateAnd(bits,
++                                 ConstantInt::get(i64, 0x0000000008000000ull))),
++          f64);
++    }
++    Value *addend = subtract ? builder_.CreateFNeg(addendIn) : addendIn;
++    Value *fused = constrainedPairFMA(left, multiplier, addend);
++    if (single) {
++      Value *fusedBits = builder_.CreateBitCast(fused, i64);
++      cold = builder_.CreateOr(
++          cold, builder_.CreateICmpEQ(
++                    builder_.CreateAnd(fusedBits,
++                                       ConstantInt::get(i64, 0x1FFFFFFFull)),
++                    ConstantInt::get(i64, 0x10000000ull)));
++      Value *narrow = builder_.CreateConstrainedFPCast(
++          Intrinsic::experimental_constrained_fptrunc, fused,
++          Type::getFloatTy(context_), nullptr, "fma.round", nullptr,
++          RoundingMode::Dynamic, fp::ebIgnore);
++      fused = builder_.CreateConstrainedFPCast(
++          Intrinsic::experimental_constrained_fpext, narrow, f64, nullptr,
++          "fma.wide", nullptr, std::nullopt, fp::ebIgnore);
++    }
++    cold = builder_.CreateOr(cold, builder_.CreateFCmpUNO(fused, fused));
++    if (negative)
++      fused = builder_.CreateFNeg(fused);
++
++    BasicBlock *fast = BasicBlock::Create(context_, "fma.native", function_);
++    BasicBlock *slow = BasicBlock::Create(context_, "fma.exact", function_);
++    BasicBlock *join = BasicBlock::Create(context_, "fma.join", function_);
++    builder_.CreateCondBr(cold, slow, fast);
++
++    builder_.SetInsertPoint(fast);
++    builder_.CreateStore(fused, state_[destination]);
++    if (single)
++      builder_.CreateStore(fused, state_[ps1Slot(d)]);
++    builder_.CreateBr(join);
++
++    builder_.SetInsertPoint(slow);
++    {
++      syncState(DOLIR_STATE_FPSCR);   // Fase 115
++      AllocaInst *slowOut = temporary(f64, "fma.result");
++      builder_.CreateStore(old, slowOut);
++      auto slowCallee = module_.getOrInsertFunction(
++          "ppc_fma",
++          FunctionType::get(Type::getInt1Ty(context_),
++                            {ptr, f64, f64, f64, Type::getInt1Ty(context_),
++                             Type::getInt1Ty(context_),
++                             Type::getInt1Ty(context_), ptr},
++                            false));
++      Value *ok = builder_.CreateCall(
++          slowCallee,
++          {ctx_, left, stateValue(fprSlot(c)), addendIn,
++           builder_.getInt1(single), builder_.getInt1(subtract),
++           builder_.getInt1(negative), slowOut});
++      Value *slowValue = builder_.CreateLoad(f64, slowOut);
++      builder_.CreateStore(builder_.CreateSelect(ok, slowValue, old),
++                           state_[destination]);
++      if (single) {
++        Value *oldPs1 = stateValue(ps1Slot(d));
++        builder_.CreateStore(builder_.CreateSelect(ok, slowValue, oldPs1),
++                             state_[ps1Slot(d)]);
++      }
++      reloadState(DOLIR_STATE_FPSCR);
++    }
++    builder_.CreateBr(join);
++    builder_.SetInsertPoint(join);
++    known_state_[destination] = nullptr;
++    if (single)
++      known_state_[ps1Slot(d)] = nullptr;
++    known_state_[DOLIR_STATE_FPSCR] = nullptr;
++    pending_fprf_ = nullptr;
++    return true;
++  }
++  return false;
++}
++
++} // namespace dolllvm
+diff --git a/src/backend/llvm/indirect_call.cpp b/src/backend/llvm/indirect_call.cpp
+new file mode 100644
+index 0000000..065e75a
+--- /dev/null
++++ b/src/backend/llvm/indirect_call.cpp
+@@ -0,0 +1,228 @@
++#include "backend/llvm/emitter.h"
++#include "cpu/cpu.h"
++
++#include <cstdlib>
++
++#include <llvm/IR/BasicBlock.h>
++#include <llvm/IR/Constants.h>
++#include <llvm/IR/DerivedTypes.h>
++#include <llvm/IR/Function.h>
++#include <llvm/IR/GlobalVariable.h>
++#include <llvm/IR/Intrinsics.h>
++#include <llvm/IR/Module.h>
++#include <llvm/Support/Format.h>
++#include <llvm/Support/raw_ostream.h>
++
++namespace dolllvm {
++
++using namespace llvm;
++
++static bool envOn(const char *name) {
++  const char *v = getenv(name);
++  return v && v[0] && v[0] != '0';
++}
++bool FunctionEmitter::nativeIndirectWanted() {
++  static const bool on = envOn("DOLRECOMP_NATIVE_INDIRECT");
++  return on;
++}
++// non-static: used by timing.cpp, exits.cpp, special_instructions.cpp,
++// branch_targets.cpp (through tagExit)
++bool FunctionEmitter::exitReasonsWanted() {
++  static const bool on = envOn("DOLRECOMP_EXIT_REASONS");
++  return on;
++}
++
++// Fase 39b flags (recipe-fase39-dispatch.md), same pattern as above.
++bool FunctionEmitter::nativeReturnWanted() {
++  static const bool on = envOn("DOLRECOMP_NATIVE_RET");
++  return on;
++}
++bool FunctionEmitter::patchInlineWanted() {
++  static const bool on = envOn("DOLRECOMP_PATCH_INLINE");
++  return on;
++}
++bool FunctionEmitter::nativeRfiWanted() {
++  static const bool on = envOn("DOLRECOMP_NATIVE_RFI");
++  return on;
++}
++bool FunctionEmitter::sliceGlobalWanted() {
++  static const bool on = envOn("DOLRECOMP_SLICE_GLOBAL");
++  return on;
++}
++bool FunctionEmitter::fase39Wanted() {
++  return nativeReturnWanted() || patchInlineWanted() || nativeRfiWanted() ||
++         sliceGlobalWanted();
++}
++// == DOLRECOMP_INDIRECT_CACHE_BITS in port/game/module/dispatch.c (fase39 port)
++u32 FunctionEmitter::indirectCacheBits() { return fase39Wanted() ? 16u : 14u; }
++
++void FunctionEmitter::tagExit(u32 reason) {
++  if (!exitReasonsWanted())
++    return;
++  auto *g = cast<GlobalVariable>(module_.getOrInsertGlobal(
++      "dolrecomp_exit_reason", Type::getInt32Ty(context_)));
++  g->setDSOLocal(true);
++  g->setVisibility(GlobalValue::HiddenVisibility);
++  builder_.CreateStore(builder_.getInt32(reason), g);
++}
++
++void FunctionEmitter::emitIndirectExit(Value *target, int reason) {
++  if (reason >= 0)
++    tagExit(static_cast<u32>(reason));
++  for (u32 slot = 0; slot < DOLIR_STATE_COUNT; slot++) {
++    if (dirty_[slot]) {
++      auto stateSlot = static_cast<DolIRStateSlot>(slot);
++      storeContext(stateSlot,
++                   builder_.CreateLoad(type(dolir_state_type(stateSlot)),
++                                       state_[slot]));
++    }
++  }
++  storeContext(DOLIR_STATE_PC, target);
++  Value *downcount =
++      loadOffset(Type::getInt64Ty(context_), offsetof(CPUState, downcount));
++  Value *cycles = builder_.CreateLoad(Type::getInt64Ty(context_), cycles_);
++  builder_.CreateStore(builder_.CreateSub(downcount, cycles),
++                       bytePtr(offsetof(CPUState, downcount)));
++  builder_.CreateStore(builder_.getInt64(0), cycles_);
++  builder_.CreateStore(builder_.getInt64(0), pending_cycles_);
++  returnFromBody();
++}
++
++// Native indirect call (bctrl / blrl / bctr), recipe-indirect-native.md.
++// Order matters: guard, probe, miss, fallback, and the call block LAST
++// (syncDirtyState consumes pending_fprf_ at compile time).
++void FunctionEmitter::emitNativeIndirect(const DolIRTerminator &term,
++                                         Value *target, u32 kind,
++                                         BasicBlock *sharedExit) {
++  Type *i32 = Type::getInt32Ty(context_);
++  Type *i64 = Type::getInt64Ty(context_);
++  Type *ptr = PointerType::getUnqual(context_);
++  const bool linked = kind == 0;
++  // kBits == DOLRECOMP_INDIRECT_CACHE_BITS in port/game/module/dispatch.c
++  const u32 kBits = indirectCacheBits(), kMask = (1u << kBits) - 1u;
++
++  // 1. guard (also honours idle_park's nudge of guard_steps)
++  emitBudgetGuard(target);
++
++  // 2. probe
++  StructType *entryTy = StructType::get(context_, {i32, i32, ptr}); // 16 bytes
++  ArrayType *cacheTy = ArrayType::get(entryTy, 1u << kBits);
++  auto *cache = cast<GlobalVariable>(
++      module_.getOrInsertGlobal("dolrecomp_indirect_cache", cacheTy));
++  cache->setDSOLocal(true);
++  cache->setVisibility(GlobalValue::HiddenVisibility);
++  Value *slot = builder_.CreateZExt(
++      builder_.CreateAnd(builder_.CreateLShr(target, builder_.getInt32(2)),
++                         builder_.getInt32(kMask)),
++      i64);
++  Value *entry = builder_.CreateInBoundsGEP(cacheTy, cache,
++                                            {builder_.getInt64(0), slot});
++  Value *key =
++      builder_.CreateLoad(i32, builder_.CreateStructGEP(entryTy, entry, 0));
++  Value *cachedFn =
++      builder_.CreateLoad(ptr, builder_.CreateStructGEP(entryTy, entry, 2));
++  Function *expect = Intrinsic::getDeclaration(&module_, Intrinsic::expect,
++                                               {Type::getInt1Ty(context_)});
++  Value *hit = builder_.CreateCall(
++      expect, {builder_.CreateICmpEQ(key, target), builder_.getTrue()});
++  BasicBlock *probe = builder_.GetInsertBlock();
++  BasicBlock *missBB = BasicBlock::Create(context_, "indirect_miss", function_);
++  BasicBlock *fallbackBB =
++      BasicBlock::Create(context_, "indirect_fallback", function_);
++  BasicBlock *callBB =
++      BasicBlock::Create(context_, "indirect_native", function_);
++  builder_.CreateCondBr(hit, callBB, missBB);
++
++  // 3. miss -> resolver (C ABI). kind: 0 = call (bctrl/blrl), 1 = tail (bctr),
++  // 2 = return tail (blr)
++  builder_.SetInsertPoint(missBB);
++  if (fase39Wanted()) {
++    // Link guard (cold path only): a fase39 generation needs the fase39 port.
++    // Volatile, or the dead load and with it the symbol reference would go.
++    auto *abi = cast<GlobalVariable>(
++        module_.getOrInsertGlobal("dolrecomp_abi_f39", Type::getInt8Ty(context_)));
++    abi->setDSOLocal(true);
++    abi->setVisibility(GlobalValue::HiddenVisibility);
++    builder_.CreateLoad(Type::getInt8Ty(context_), abi, true);
++  }
++  FunctionCallee resolve = module_.getOrInsertFunction(
++      "dolrecomp_indirect_resolve",
++      FunctionType::get(ptr, {ptr, i32, i32}, false));
++  if (auto *f = dyn_cast<Function>(resolve.getCallee())) {
++    f->addFnAttr(Attribute::Cold);
++    f->addFnAttr(Attribute::NoUnwind);
++    f->setVisibility(GlobalValue::HiddenVisibility);
++    f->setDSOLocal(true);
++  }
++  Value *resolved = builder_.CreateCall(
++      resolve, {ctx_, target, builder_.getInt32(kind)});
++  builder_.CreateCondBr(builder_.CreateIsNull(resolved), fallbackBB, callBB);
++
++  // 4. fallback = today's exit; the resolver already wrote the exit reason
++  builder_.SetInsertPoint(fallbackBB);
++  if (sharedExit)
++    builder_.CreateBr(sharedExit);
++  else
++    emitIndirectExit(target, -1);
++
++  // 5. native call (LAST)
++  builder_.SetInsertPoint(callBB);
++  PHINode *fn = builder_.CreatePHI(ptr, 2, "indirect_fn");
++  fn->addIncoming(cachedFn, probe);
++  fn->addIncoming(resolved, missBB);
++  auto *count = cast<GlobalVariable>(module_.getOrInsertGlobal(
++      kind == 0   ? "dolrecomp_indirect_native_calls"
++      : kind == 1 ? "dolrecomp_indirect_native_tails"
++                  : "dolrecomp_indirect_native_rets",
++      i64));
++  count->setDSOLocal(true);
++  count->setVisibility(GlobalValue::HiddenVisibility);
++  builder_.CreateStore(
++      builder_.CreateAdd(builder_.CreateLoad(i64, count),
++                         builder_.getInt64(1)),
++      count);
++  syncDirtyState();        // as branch_targets.cpp (non-native target)
++  flushCallCounters(true); // as branch_targets.cpp (cyclesInResult == false)
++  Value *ret = linked
++                   ? static_cast<Value *>(builder_.getInt32(term.guest_pc + 4u))
++                   : return_pc_;
++  Value *control = builder_.CreateOr(
++      builder_.CreateZExt(target, i64),
++      builder_.CreateShl(builder_.CreateZExt(ret, i64), builder_.getInt64(32)));
++  FunctionType *bodyTy = bodyFunctionType(nullptr); // (ptr, ptr, i64) -> void
++  CallInst *call = builder_.CreateCall(bodyTy, fn, {ctx_, chain_, control});
++  call->setCallingConv(bodyCallingConvention());
++  if (!linked) { // bctr and blr tails: exactly a direct unlinked b
++    call->setTailCallKind(CallInst::TCK_MustTail);
++    builder_.CreateRetVoid();
++    return;
++  }
++  // bctrl/blrl: same continuation protocol as a direct non-native call
++  u32 continuation = term.guest_pc + 4u;
++  u32 continuationBlock = 0;
++  bool local = continuation >= source_.guest_start &&
++               continuation < source_.guest_end &&
++               ((continuation - source_.guest_start) & 3u) == 0;
++  if (local)
++    continuationBlock = (continuation - source_.guest_start) / 4u;
++  BasicBlock *resume = BasicBlock::Create(context_, "call_resume", function_);
++  BasicBlock *mismatch =
++      BasicBlock::Create(context_, "call_mismatch", function_);
++  Value *returnedPC =
++      loadOffset(Type::getInt32Ty(context_), offsetof(CPUState, pc));
++  builder_.CreateCondBr(
++      builder_.CreateICmpEQ(returnedPC, builder_.getInt32(continuation)),
++      resume, mismatch);
++  builder_.SetInsertPoint(mismatch);
++  builder_.CreateRetVoid();
++  builder_.SetInsertPoint(resume);
++  if (!local || continuationBlock >= blocks_.size()) {
++    builder_.CreateRetVoid();
++  } else {
++    reloadCallCounters();
++    reloadUsedState();
++    builder_.CreateBr(blocks_[continuationBlock]);
++  }
++}
++
++} // namespace dolllvm
+diff --git a/src/backend/llvm/indirect_call.inc b/src/backend/llvm/indirect_call.inc
+new file mode 100644
+index 0000000..c9819dd
+--- /dev/null
++++ b/src/backend/llvm/indirect_call.inc
+@@ -0,0 +1,44 @@
++// Members for native indirect calls (recipe-indirect-native.md); included
++// inside class FunctionEmitter, as memory_fast.inc is.
++  // Exit-reason tags written to the global dolrecomp_exit_reason (opt-in with
++  // DOLRECOMP_EXIT_REASONS=1). Keep equal to port/game/module/dispatch.c.
++  enum : u32 {
++    DOLRECOMP_EXIT_OTHER = 0,
++    DOLRECOMP_EXIT_BUDGET = 1,
++    DOLRECOMP_EXIT_IND_OFF = 2,
++    DOLRECOMP_EXIT_IND_UNKNOWN = 3,
++    DOLRECOMP_EXIT_IND_PATCHED = 4,
++    DOLRECOMP_EXIT_INTERCEPT = 5,
++    DOLRECOMP_EXIT_RFI = 6,
++    DOLRECOMP_EXIT_SC = 7,
++    DOLRECOMP_EXIT_EE = 8,
++    DOLRECOMP_EXIT_BLR = 9,
++    DOLRECOMP_EXIT_SIDE = 10,
++    DOLRECOMP_EXIT_FALLBACK = 11,
++    DOLRECOMP_EXIT_PATCH_RUN = 12,
++    DOLRECOMP_EXIT_COUNT = 13,
++  };
++  static bool exitReasonsWanted();    // DOLRECOMP_EXIT_REASONS=1
++  static bool nativeIndirectWanted(); // DOLRECOMP_NATIVE_INDIRECT=1
++  void emitBudgetGuard(llvm::Value *pc); // dynamic-target overload
++  void tagExit(u32 reason); // no-op unless DOLRECOMP_EXIT_REASONS=1
++  // today's indirect exit; reason < 0 = don't tag
++  void emitIndirectExit(llvm::Value *target, int reason);
++  // kind: 0 = call (bctrl/blrl), 1 = tail (bctr), 2 = return tail (blr, fase 39).
++  // shared_exit (kind 2): block holding today's untagged indirect exit.
++  void emitNativeIndirect(const DolIRTerminator &term, llvm::Value *target,
++                          u32 kind, llvm::BasicBlock *shared_exit = nullptr);
++
++  // Fase 39b (recipe-fase39-dispatch.md). Each flag is an environment variable
++  // read at generation time; with all unset the emitted IR is unchanged.
++  static bool nativeReturnWanted(); // DOLRECOMP_NATIVE_RET=1 (A)
++  static bool patchInlineWanted();  // DOLRECOMP_PATCH_INLINE=1 (D1)
++  static bool nativeRfiWanted();    // DOLRECOMP_NATIVE_RFI=1 (D2)
++  static bool sliceGlobalWanted();  // DOLRECOMP_SLICE_GLOBAL=1 (C1)
++  static bool fase39Wanted();       // any of the four: cache is 16 bits + link guard
++  static u32 indirectCacheBits();   // 14, or 16 with fase39Wanted()
++  void emitNativeReturn(const DolIRTerminator &term, llvm::Value *target);
++  void emitNativeRfi();
++  void emitPatchInline();           // entry guard refused: run the patch here
++  llvm::Value *budgetExhausted();   // shared body of both emitBudgetGuard
++  llvm::Value *runEntrySentinel(llvm::Value *lr_pc); // wrapper: 1 or lr_pc
+diff --git a/src/backend/llvm/llvm_backend.cpp b/src/backend/llvm/llvm_backend.cpp
+index 87e6c92..8dc8729 100644
+--- a/src/backend/llvm/llvm_backend.cpp
++++ b/src/backend/llvm/llvm_backend.cpp
+@@ -232,13 +232,22 @@ extern "C" bool dolllvm_codegen_fingerprint(const DolLLVMOptions *options,
+   std::string error;
+   if (!dolllvm::resolveTargetProfile(options, profile, error))
+     return false;
++  // Fastmem changes every guest access: part of the fingerprint.
++  char memory[64];
++  std::snprintf(memory, sizeof(memory), "%s%s",
++                options && options->fastmem_low_base ? "+fastmem-v1" : "",
++                options && options->no_reservation ? "+noresv" : "");
++  char fastBase[16] = "";
++  if (options && options->fastmem_low_base)
++    std::snprintf(fastBase, sizeof(fastBase), "@%08X",
++                  (unsigned)options->fastmem_low_base);
+   const int written = std::snprintf(
+       out, size,
+       "llvm=%s|triple=%s|cpu=%s|features=%s|native-abi=%u|native-policy=%u|"
+       "runtime=%u|"
+       "mask-words=%u|"
+       "state-count=%u|calling=fastcc|control=pc32x2|return=i64-lanes|"
+-      "escape=sjlj|memory=proven-mem1-v1|cycles=return-or-chain|"
++      "escape=sjlj|memory=proven-mem1-v1%s%s|cycles=return-or-chain|"
+       "x86-return-registers=3|"
+       "aarch64-return-registers=8|reloc=pic|pipeline=default-per-module",
+       LLVM_VERSION_STRING, profile.triple.c_str(), profile.cpu.c_str(),
+@@ -247,6 +256,6 @@ extern "C" bool dolllvm_codegen_fingerprint(const DolLLVMOptions *options,
+                                     : DOLLLVM_NATIVE_ABI_UNRESTRICTED),
+       static_cast<unsigned>(options ? options->runtime
+                                     : DOLLLVM_RUNTIME_RECOMPCORE),
+-      DOLIR_STATE_MASK_WORDS, DOLIR_STATE_COUNT);
++      DOLIR_STATE_MASK_WORDS, DOLIR_STATE_COUNT, memory, fastBase);
+   return written >= 0 && static_cast<size_t>(written) < size;
+ }
+diff --git a/src/backend/llvm/llvm_backend.h b/src/backend/llvm/llvm_backend.h
+index 85497e2..87787ca 100644
+--- a/src/backend/llvm/llvm_backend.h
++++ b/src/backend/llvm/llvm_backend.h
+@@ -103,6 +103,16 @@ typedef struct {
+   u32 function_range_count;
+   const u32 *entry_points;
+   u32 entry_point_count;
++  // FASTMEM (Twin Snakes port, 22/11/2026). Nonzero: the guest address of a
++  // low RAM window that ends exactly at 0x80000000 (Twin Snakes: 0x7E000000)
++  // and that the runtime places immediately BEFORE MEM1 in host memory, so
++  // [low window][MEM1] is one flat block and cpu->ram - (0x80000000 - base)
++  // is its start. Loads and stores then check the base register once and
++  // reach memory with a single ldr/str + rev; see memory.cpp.
++  u32 fastmem_low_base;
++  // Nonzero: plain stores do not clear the lwarx reservation. Only valid when
++  // the program has no lwarx (DOLRECOMP_NO_RESERVATION=1).
++  int no_reservation;
+ } DolLLVMOptions;
+ 
+ bool dolllvm_emit_object(const DolIRModule *module, const char *object_path,
+diff --git a/src/backend/llvm/memory.cpp b/src/backend/llvm/memory.cpp
+index 9cef4d5..8fb416d 100644
+--- a/src/backend/llvm/memory.cpp
++++ b/src/backend/llvm/memory.cpp
+@@ -38,6 +38,16 @@ Value *FunctionEmitter::normalizeAddress(Value *address) {
+ Value *FunctionEmitter::provenMemoryPointer(const DolIRInstruction &instruction,
+                                             Value *address, u32 width,
+                                             Value **offset) {
++  if (fastmemEnabled()) {
++    if (auto *constant = dyn_cast<ConstantInt>(address)) {
++      const u32 value = (u32)constant->getZExtValue();
++      if (value >= fastmem_low_base_ && value <= 0x80000000u - width) {
++        *offset = nullptr; // not MEM1: nothing to journal (journal is off)
++        return builder_.CreateGEP(Type::getInt8Ty(context_), fast_base_,
++                                  builder_.getInt64(value - fastmem_low_base_));
++      }
++    }
++  }
+   if (!fixed_memory_layout_ ||
+       instruction.address_domain != DOLIR_ADDRESS_MEM1 ||
+       instruction.address_lower != instruction.address_upper)
+@@ -88,7 +98,23 @@ Value *FunctionEmitter::emitGuestLoad(const DolIRInstruction &instruction,
+     }
+     return loaded;
+   }
++  if (fastmemEnabled())
++    return emitFastLoad(address, resultType, width, sign);
+   materializeFPRF();
++  Value *phi = emitCheckedLoad(address, resultType, width);
++  if (sign && width * 8u < resultType->getIntegerBitWidth()) {
++    Value *narrow =
++        builder_.CreateTrunc(phi, IntegerType::get(context_, width * 8u));
++    return builder_.CreateSExt(narrow, resultType);
++  }
++  return phi;
++}
++
++// THE UPSTREAM PATH: fold bit 30, MEM1 range check, second-window range
++// check, external read. Used as is without fastmem, and as the precise
++// fallback of a fast access whose base register failed the fast check.
++Value *FunctionEmitter::emitCheckedLoad(Value *address, Type *resultType,
++                                        u32 width) {
+   Value *normalized = normalizeAddress(address);
+   Value *mem1 = rangeCheck(normalized, GC_RAM_BASE, ram_size_, width);
+   BasicBlock *mem1Block = BasicBlock::Create(context_, "load_mem1", function_);
+@@ -134,11 +160,6 @@ Value *FunctionEmitter::emitGuestLoad(const DolIRInstruction &instruction,
+   phi->addIncoming(mem1Value, mem1Block);
+   phi->addIncoming(mem2Value, mem2Block);
+   phi->addIncoming(slowValue, slowEnd);
+-  if (sign && width * 8u < resultType->getIntegerBitWidth()) {
+-    Value *narrow =
+-        builder_.CreateTrunc(phi, IntegerType::get(context_, width * 8u));
+-    return builder_.CreateSExt(narrow, resultType);
+-  }
+   return phi;
+ }
+ 
+@@ -193,13 +214,25 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
+   Value *directOffset = nullptr;
+   if (Value *pointer =
+           provenMemoryPointer(instruction, address, width, &directOffset)) {
+-    clearReservation(address);
+-    journal(directOffset, width);
++    if (!no_reservation_)
++      clearReservation(address);
++    if (directOffset)
++      journal(directOffset, width);
+     endianStore(pointer, value, width);
+     return;
+   }
++  if (fastmemEnabled()) {
++    emitFastStore(address, value, width);
++    return;
++  }
+   materializeFPRF();
+-  clearReservation(address);
++  if (!no_reservation_)
++    clearReservation(address);
++  emitCheckedStore(address, value, width);
++}
++
++void FunctionEmitter::emitCheckedStore(Value *address, Value *value,
++                                       u32 width) {
+   Value *normalized = normalizeAddress(address);
+   BasicBlock *mem1Block = BasicBlock::Create(context_, "store_mem1", function_);
+   BasicBlock *checkMem2 =
+diff --git a/src/backend/llvm/memory_fast.cpp b/src/backend/llvm/memory_fast.cpp
+new file mode 100644
+index 0000000..415cb78
+--- /dev/null
++++ b/src/backend/llvm/memory_fast.cpp
+@@ -0,0 +1,209 @@
++#include "backend/llvm/emitter.h"
++#include "cpu/cpu.h"
++
++#include <llvm/IR/BasicBlock.h>
++#include <llvm/IR/Function.h>
++#include <llvm/IR/Instructions.h>
++#include <llvm/IR/MDBuilder.h>
++
++namespace dolllvm {
++
++using namespace llvm;
++
++// ---------------------------------------------------------------------------
++// FASTMEM (Twin Snakes port, 22/11/2026; option fastmem_low_base,
++// DOLRECOMP_FASTMEM=1).
++//
++// The runtime places the low window (guest K = fastmem_low_base_ ..
++// 0x7FFFFFFF, the 0x7E000000 "fake VMEM" that holds the REL) immediately
++// before MEM1 (0x80000000 .. +ram_size) in one host block, so the whole cached
++// range K .. 0x80000000 + ram_size is fast_base + (address - K).
++//
++// A guest access is base_register + displacement (D-form, update forms, psq
++// lanes, lmw/stmw). The check is done on the BASE REGISTER with a margin M:
++//     y = base_register - (K + M);   fast  <=>  y < L - 2M   (L = window size)
++// When it holds, every access base_register + d with -M <= d <= M - width is
++// inside the window, so the host address is (fast_base + M) + y + d. y, the
++// compare and the pointer depend only on the base register, so LLVM computes
++// them once for all accesses through that register (stack r1, struct
++// pointers, SDA bases) and each access is one branch on the shared flag +
++// ldr/str + rev.
++//
++// When the check fails (uncached 0xC... aliases, MMIO, the 0x3E... alias,
++// addresses within M of the window ends, anything unmapped) the access takes
++// the unchanged upstream path (emitCheckedLoad/Store), so guest semantics are
++// exactly the upstream ones. The FPRF bits are only materialised on that
++// path, the only one that can call out of generated code.
++// ---------------------------------------------------------------------------
++
++static constexpr s64 kFastMargin = 0x10000;
++
++bool FunctionEmitter::fastmemEnabled() const {
++  return fastmem_low_base_ != 0 && fast_base_ && fast_margin_base_ &&
++         !write_journal_ && !modern_runtime_ && fixed_memory_layout_ &&
++         expected_ram_size_ != 0;
++}
++
++// Called once per function from initializeEntryControls(), right after the
++// native entry loaded cpu->ram: [low window][MEM1] is one host block
++// (llvm_backend.h), so its start is ram - (0x80000000 - low base).
++void FunctionEmitter::initializeFastmem() {
++  if (!fastmem_low_base_ || write_journal_ || modern_runtime_ ||
++      !fixed_memory_layout_ || !expected_ram_size_ || !ram_)
++    return;
++  const s64 low = (s64)(0x80000000ull - fastmem_low_base_);
++  fast_base_ = builder_.CreateGEP(Type::getInt8Ty(context_), ram_,
++                                  builder_.getInt64((u64)(-low)),
++                                  "fastmem.base");
++  fast_margin_base_ = builder_.CreateGEP(
++      Type::getInt8Ty(context_), ram_,
++      builder_.getInt64((u64)(kFastMargin - low)), "fastmem.margin.base");
++}
++
++// A guest register read is a load from its alloca. When the same block
++// stored that alloca earlier (an update form such as stwu r1 just wrote the
++// new r1), the read is the stored value, which is what mem2reg will make of
++// it; looking through it lets stw r3,8(r1) after stwu r1,-32(r1) share the
++// check of the old r1. Stops at anything that could write the alloca.
++static Value *forwardedRegister(Value *value) {
++  auto *load = dyn_cast<LoadInst>(value);
++  if (!load || !isa<AllocaInst>(load->getPointerOperand()))
++    return value;
++  for (Instruction *at = load->getPrevNode(); at; at = at->getPrevNode()) {
++    if (auto *store = dyn_cast<StoreInst>(at)) {
++      if (store->getPointerOperand() == load->getPointerOperand())
++        return store->getValueOperand()->getType() == load->getType()
++                   ? store->getValueOperand()
++                   : value;
++      continue;
++    }
++    if (isa<CallBase>(at))
++      return value;
++  }
++  return value;
++}
++
++// Split address into base + constant displacement, folding nested constant
++// adds while the displacement stays inside the margin.
++static Value *splitDisplacement(Value *address, s64 *displacement,
++                                u32 width) {
++  s64 total = 0;
++  Value *base = address;
++  for (int depth = 0; depth < 8; depth++) {
++    base = forwardedRegister(base);
++    auto *binary = dyn_cast<BinaryOperator>(base);
++    if (!binary)
++      break;
++    ConstantInt *constant = nullptr;
++    Value *other = nullptr;
++    s64 sign = 1;
++    if (binary->getOpcode() == Instruction::Add) {
++      if ((constant = dyn_cast<ConstantInt>(binary->getOperand(1))))
++        other = binary->getOperand(0);
++      else if ((constant = dyn_cast<ConstantInt>(binary->getOperand(0))))
++        other = binary->getOperand(1);
++    } else if (binary->getOpcode() == Instruction::Sub) {
++      if ((constant = dyn_cast<ConstantInt>(binary->getOperand(1)))) {
++        other = binary->getOperand(0);
++        sign = -1;
++      }
++    }
++    if (!constant || constant->getBitWidth() != 32)
++      break;
++    const s64 next = total + sign * (s64)(s32)(u32)constant->getZExtValue();
++    if (next < -kFastMargin || next > kFastMargin - (s64)width)
++      break;
++    total = next;
++    base = other;
++  }
++  *displacement = total;
++  return base;
++}
++
++Value *FunctionEmitter::fastmemPointer(Value *address, u32 width,
++                                       BasicBlock *fast, BasicBlock *slow) {
++  s64 displacement = 0;
++  Value *base = splitDisplacement(address, &displacement, width);
++  const u32 low = 0x80000000u - fastmem_low_base_;
++  const u32 window = low + expected_ram_size_;
++  Value *y = builder_.CreateSub(
++      base, builder_.getInt32(fastmem_low_base_ + (u32)kFastMargin),
++      "fastmem.y");
++  Value *inside = builder_.CreateICmpULT(
++      y, builder_.getInt32(window - 2u * (u32)kFastMargin), "fastmem.ok");
++  // Formed before the branch (never dereferenced unless the check held), so
++  // the register's pointer is shared by every access through it.
++  Value *pointer = builder_.CreateGEP(
++      Type::getInt8Ty(context_), fast_margin_base_,
++      builder_.CreateZExt(y, Type::getInt64Ty(context_)), "fastmem.reg");
++  if (displacement)
++    pointer = builder_.CreateGEP(Type::getInt8Ty(context_), pointer,
++                                 builder_.getInt64((u64)displacement),
++                                 "fastmem.ptr");
++  builder_.CreateCondBr(inside, fast, slow,
++                        MDBuilder(context_).createBranchWeights(4000, 1));
++  return pointer;
++}
++
++void FunctionEmitter::materializeFPRFKeepPending() {
++  // Materialising stores the FPRF class into FPSCR; doing it again later is
++  // idempotent, so the fast path can keep it pending.
++  Value *pending = pending_fprf_;
++  materializeFPRF();
++  pending_fprf_ = pending;
++}
++
++Value *FunctionEmitter::emitFastLoad(Value *address, Type *resultType,
++                                     u32 width, bool sign) {
++  BasicBlock *fast = BasicBlock::Create(context_, "fastmem_load", function_);
++  BasicBlock *slow =
++      BasicBlock::Create(context_, "fastmem_load_checked", function_);
++  BasicBlock *join =
++      BasicBlock::Create(context_, "fastmem_load_join", function_);
++  Value *pointer = fastmemPointer(address, width, fast, slow);
++
++  builder_.SetInsertPoint(fast);
++  Value *fastValue = endianLoad(pointer, resultType, width);
++  builder_.CreateBr(join);
++
++  builder_.SetInsertPoint(slow);
++  materializeFPRFKeepPending();
++  Value *slowValue = emitCheckedLoad(address, resultType, width);
++  BasicBlock *slowEnd = builder_.GetInsertBlock();
++  builder_.CreateBr(join);
++
++  builder_.SetInsertPoint(join);
++  PHINode *phi = builder_.CreatePHI(resultType, 2, "fastmem.value");
++  phi->addIncoming(fastValue, fast);
++  phi->addIncoming(slowValue, slowEnd);
++  if (sign && width * 8u < resultType->getIntegerBitWidth()) {
++    Value *narrow =
++        builder_.CreateTrunc(phi, IntegerType::get(context_, width * 8u));
++    return builder_.CreateSExt(narrow, resultType);
++  }
++  return phi;
++}
++
++void FunctionEmitter::emitFastStore(Value *address, Value *value, u32 width) {
++  if (!no_reservation_)
++    clearReservation(address);
++  BasicBlock *fast = BasicBlock::Create(context_, "fastmem_store", function_);
++  BasicBlock *slow =
++      BasicBlock::Create(context_, "fastmem_store_checked", function_);
++  BasicBlock *join =
++      BasicBlock::Create(context_, "fastmem_store_join", function_);
++  Value *pointer = fastmemPointer(address, width, fast, slow);
++
++  builder_.SetInsertPoint(fast);
++  endianStore(pointer, value, width);
++  builder_.CreateBr(join);
++
++  builder_.SetInsertPoint(slow);
++  materializeFPRFKeepPending();
++  emitCheckedStore(address, value, width);
++  builder_.CreateBr(join);
++
++  builder_.SetInsertPoint(join);
++}
++
++} // namespace dolllvm
+diff --git a/src/backend/llvm/memory_fast.inc b/src/backend/llvm/memory_fast.inc
+new file mode 100644
+index 0000000..ae4b555
+--- /dev/null
++++ b/src/backend/llvm/memory_fast.inc
+@@ -0,0 +1,19 @@
++// FASTMEM members of FunctionEmitter, included inside the class body of
++// emitter.h (Twin Snakes port, 22/11/2026; see memory_fast.cpp).
++bool fastmemEnabled() const;
++void initializeFastmem();
++llvm::Value *fastmemPointer(llvm::Value *address, u32 width,
++                            llvm::BasicBlock *fast, llvm::BasicBlock *slow);
++void materializeFPRFKeepPending();
++llvm::Value *emitFastLoad(llvm::Value *address, llvm::Type *result_type,
++                          u32 width, bool sign);
++void emitFastStore(llvm::Value *address, llvm::Value *value, u32 width);
++llvm::Value *emitCheckedLoad(llvm::Value *address, llvm::Type *result_type,
++                             u32 width);
++void emitCheckedStore(llvm::Value *address, llvm::Value *value, u32 width);
++// fastmem_low_base option (0 = off), no_reservation option.
++u32 fastmem_low_base_ = 0;
++bool no_reservation_ = false;
++// Host address of guest fastmem_low_base_, and that + the fast margin.
++llvm::Value *fast_base_ = nullptr;
++llvm::Value *fast_margin_base_ = nullptr;
+diff --git a/src/backend/llvm/native_return.cpp b/src/backend/llvm/native_return.cpp
+new file mode 100644
+index 0000000..a6ac3e1
+--- /dev/null
++++ b/src/backend/llvm/native_return.cpp
+@@ -0,0 +1,77 @@
++#include "backend/llvm/emitter.h"
++#include "cpu/cpu.h"
++
++#include <llvm/IR/BasicBlock.h>
++#include <llvm/IR/Constants.h>
++#include <llvm/IR/DerivedTypes.h>
++#include <llvm/IR/Function.h>
++#include <llvm/IR/GlobalVariable.h>
++#include <llvm/IR/Intrinsics.h>
++#include <llvm/IR/Module.h>
++
++namespace dolllvm {
++
++using namespace llvm;
++
++static GlobalVariable *hiddenGlobal(Module &module, const char *name,
++                                    Type *type) {
++  auto *g = cast<GlobalVariable>(module.getOrInsertGlobal(name, type));
++  g->setDSOLocal(true);
++  g->setVisibility(GlobalValue::HiddenVisibility);
++  return g;
++}
++
++// Fase 39 A (recipe-fase39-dispatch.md 2.2): a plain blr to something that is
++// not the native caller is a tail call into the region holding the target,
++// through the same cache and resolver as bctr. A blr to the native caller
++// returns exactly as before, now untagged (a native return never reaches the
++// run loop, so the old BLR tag was stale). Emission order: native return, off,
++// then the guarded chain (its call block LAST, inside emitNativeIndirect).
++void FunctionEmitter::emitNativeReturn(const DolIRTerminator &term,
++                                       Value *target) {
++  BasicBlock *exitBB = BasicBlock::Create(context_, "ret_exit", function_);
++  BasicBlock *chainBB = BasicBlock::Create(context_, "ret_chain", function_);
++  BasicBlock *offBB = BasicBlock::Create(context_, "ret_off", function_);
++  BasicBlock *onBB = BasicBlock::Create(context_, "ret_on", function_);
++  Function *expect = Intrinsic::getDeclaration(&module_, Intrinsic::expect,
++                                               {Type::getInt1Ty(context_)});
++  builder_.CreateCondBr(
++      builder_.CreateCall(expect, {builder_.CreateICmpEQ(target, return_pc_),
++                                   builder_.getTrue()}),
++      exitBB, chainBB);
++
++  // today's indirect exit, shared by the native return, the off switch and the
++  // resolver's refusal; it only reads dirty_ and the state allocas
++  builder_.SetInsertPoint(exitBB);
++  emitIndirectExit(target, -1);
++
++  builder_.SetInsertPoint(chainBB);
++  Type *i32 = Type::getInt32Ty(context_);
++  GlobalVariable *on = hiddenGlobal(module_, "dolrecomp_ret_tail_on", i32);
++  builder_.CreateCondBr(
++      builder_.CreateICmpNE(builder_.CreateLoad(i32, on), builder_.getInt32(0)),
++      onBB, offBB);
++
++  builder_.SetInsertPoint(offBB);
++  tagExit(DOLRECOMP_EXIT_BLR); // exactly today
++  builder_.CreateBr(exitBB);
++
++  builder_.SetInsertPoint(onBB);
++  emitNativeIndirect(term, target, 2, exitBB);
++}
++
++// Fase 39 A: the run-loop wrapper passes 1 (unaligned, so no target equals it)
++// as return pc when the run loop asked for it through dolrecomp_run_entry, and
++// the real lr otherwise. The flag is consumed here: host code that calls a
++// func_X directly (the in-place FPU switch) keeps the old "blr returns to me".
++Value *FunctionEmitter::runEntrySentinel(Value *lrPC) {
++  Type *i32 = Type::getInt32Ty(context_);
++  GlobalVariable *flag = hiddenGlobal(module_, "dolrecomp_run_entry", i32);
++  Value *asked = builder_.CreateLoad(i32, flag);
++  builder_.CreateStore(builder_.getInt32(0), flag);
++  return builder_.CreateSelect(
++      builder_.CreateICmpNE(asked, builder_.getInt32(0)), builder_.getInt32(1),
++      lrPC);
++}
++
++} // namespace dolllvm
+diff --git a/src/backend/llvm/native_rfi.cpp b/src/backend/llvm/native_rfi.cpp
+new file mode 100644
+index 0000000..380cc55
+--- /dev/null
++++ b/src/backend/llvm/native_rfi.cpp
+@@ -0,0 +1,98 @@
++#include "backend/llvm/emitter.h"
++#include "cpu/cpu.h"
++
++#include <llvm/IR/BasicBlock.h>
++#include <llvm/IR/Constants.h>
++#include <llvm/IR/DerivedTypes.h>
++#include <llvm/IR/Function.h>
++#include <llvm/IR/Module.h>
++
++namespace dolllvm {
++
++using namespace llvm;
++
++static void hostFunctionAttrs(FunctionCallee callee) {
++  if (auto *f = dyn_cast<Function>(callee.getCallee())) {
++    f->addFnAttr(Attribute::NoUnwind);
++    f->setVisibility(GlobalValue::HiddenVisibility);
++    f->setDSOLocal(true);
++  }
++}
++
++// Fase 39 D2 (recipe-fase39-dispatch.md 2.4): after ppc_rfi (state already
++// written back by the caller of this function), resume natively at SRR0.
++// The host refuses (null) when an interrupt is owed, an exception is raised,
++// the idle yield is running, or the target is not native code; then the exit
++// is today's (tag RFI). The budget guard here must not rewrite the state
++// allocas: ppc_rfi has just changed MSR and PC in the context.
++void FunctionEmitter::emitNativeRfi() {
++  Type *i32 = Type::getInt32Ty(context_);
++  Type *i64 = Type::getInt64Ty(context_);
++  Type *ptr = PointerType::getUnqual(context_);
++  flushCallCounters(true); // settled cycles into pending, guard_local into chain
++  Value *exhausted = budgetExhausted();
++  BasicBlock *budgetBB = BasicBlock::Create(context_, "rfi_budget", function_);
++  BasicBlock *runBB = BasicBlock::Create(context_, "rfi_run", function_);
++  BasicBlock *refuseBB = BasicBlock::Create(context_, "rfi_refused", function_);
++  BasicBlock *tailBB = BasicBlock::Create(context_, "rfi_native", function_);
++  builder_.CreateCondBr(exhausted, budgetBB, runBB);
++
++  builder_.SetInsertPoint(budgetBB);
++  tagExit(DOLRECOMP_EXIT_BUDGET);
++  returnFromBody(); // pc is already SRR0 in the context
++  builder_.SetInsertPoint(refuseBB);
++  tagExit(DOLRECOMP_EXIT_RFI);
++  returnFromBody();
++
++  builder_.SetInsertPoint(runBB);
++  FunctionCallee resolve = module_.getOrInsertFunction(
++      "dolrecomp_rfi_resolve", FunctionType::get(ptr, {ptr}, false));
++  hostFunctionAttrs(resolve);
++  Value *fn = builder_.CreateCall(resolve, {ctx_});
++  builder_.CreateCondBr(builder_.CreateIsNull(fn), refuseBB, tailBB);
++
++  // native call (LAST), exactly a direct unlinked b
++  builder_.SetInsertPoint(tailBB);
++  Value *npc = loadOffset(i32, offsetof(CPUState, pc));
++  Value *control = builder_.CreateOr(
++      builder_.CreateZExt(npc, i64),
++      builder_.CreateShl(builder_.CreateZExt(return_pc_, i64),
++                         builder_.getInt64(32)));
++  CallInst *call =
++      builder_.CreateCall(bodyFunctionType(nullptr), fn, {ctx_, chain_, control});
++  call->setCallingConv(bodyCallingConvention());
++  call->setTailCallKind(CallInst::TCK_MustTail);
++  builder_.CreateRetVoid();
++}
++
++// Fase 39 D1 (recipe-fase39-dispatch.md 2.3): at the entry guard of a patched
++// SDK function, ask the host to run the patch right here. If it did (ctx->pc
++// is already the caller's continuation) leave through the normal return, with
++// the counters settled but nothing written back: nothing in this frame is
++// dirty, and the host changed the context. Otherwise fall into the old exit.
++void FunctionEmitter::emitPatchInline() {
++  if (!patchInlineWanted() || modern_runtime_ || native_abi_)
++    return;
++  Type *i32 = Type::getInt32Ty(context_);
++  Type *i64 = Type::getInt64Ty(context_);
++  Type *ptr = PointerType::getUnqual(context_);
++  FunctionCallee f = module_.getOrInsertFunction(
++      "dolrecomp_patch_inline", FunctionType::get(i32, {ptr, i32}, false));
++  hostFunctionAttrs(f);
++  Value *ran = builder_.CreateCall(f, {ctx_, entry_pc_});
++  BasicBlock *done = BasicBlock::Create(context_, "intercept_inline", function_);
++  BasicBlock *out = BasicBlock::Create(context_, "intercept_exit", function_);
++  builder_.CreateCondBr(builder_.CreateICmpNE(ran, builder_.getInt32(0)), done,
++                        out);
++  builder_.SetInsertPoint(done);
++  Value *downcount = loadOffset(i64, offsetof(CPUState, downcount));
++  Value *cycles = builder_.CreateLoad(i64, cycles_);
++  builder_.CreateStore(builder_.CreateSub(downcount, cycles),
++                       bytePtr(offsetof(CPUState, downcount)));
++  builder_.CreateStore(builder_.getInt64(0), cycles_);
++  builder_.CreateStore(builder_.getInt64(0), pending_cycles_);
++  returnFromBody();
++  builder_.SetInsertPoint(out);
++}
++
++} // namespace dolllvm
+diff --git a/src/backend/llvm/native_wrapper.cpp b/src/backend/llvm/native_wrapper.cpp
+index 523fc4b..a5dc5bb 100644
+--- a/src/backend/llvm/native_wrapper.cpp
++++ b/src/backend/llvm/native_wrapper.cpp
+@@ -53,6 +53,8 @@ bool FunctionEmitter::emitWrapper(raw_ostream &diagnostics) {
+   Value *entryPC = loadContext(DOLIR_STATE_PC);
+   Value *returnPC =
+       builder_.CreateAnd(loadContext(DOLIR_STATE_LR), builder_.getInt32(~3u));
++  if (nativeReturnWanted() && !native_abi_) // fase39 A: run-loop sentinel
++    returnPC = runEntrySentinel(returnPC);
+   BasicBlock *escaped = nullptr;
+   if (native_abi_ && cold_escapes_) {
+     const u32 bufferWords = intrinsic_escapes_ ? 5u : 64u;
+diff --git a/src/backend/llvm/psq_convert.cpp b/src/backend/llvm/psq_convert.cpp
+index 457af51..516966e 100644
+--- a/src/backend/llvm/psq_convert.cpp
++++ b/src/backend/llvm/psq_convert.cpp
+@@ -33,27 +33,38 @@ Value *extendPSQFloat(IRBuilder<> &builder, Module &module, Value *bits) {
+           builder.CreateShl(
+               builder.CreateAnd(x, builder.getInt64(0x3fffffffULL)), 29)));
+ 
+-  Function *ctlz = Intrinsic::getDeclaration(&module, Intrinsic::ctlz, {i32});
+-  Value *leading = builder.CreateCall(ctlz, {fraction, builder.getInt1(false)});
+-  Value *shift = builder.CreateSub(leading, builder.getInt32(8));
+-  Value *shiftedFraction = builder.CreateShl(fraction, shift);
+-  Value *subnormalExponent = builder.CreateSub(builder.getInt32(897), shift);
+-  Value *subnormal = builder.CreateOr(
+-      builder.CreateShl(builder.CreateAnd(x, builder.getInt64(0x80000000ULL)),
+-                        32),
+-      builder.CreateOr(
+-          builder.CreateShl(builder.CreateZExt(subnormalExponent, i64), 52),
+-          builder.CreateShl(builder.CreateZExt(
+-                                builder.CreateAnd(shiftedFraction,
+-                                                  builder.getInt32(0x007fffff)),
+-                                i64),
+-                            29)));
++  // Fase 115: fpext is exact for zero, normal, subnormal and infinite inputs
++  // (nothing in the port enables FPCR.FZ). Only NaN differs: fcvt quiets a
++  // signalling NaN, while the PowerPC load keeps the payload bit-exact, so
++  // NaN keeps the integer form above. Replaces the ctlz-based subnormal path.
++  Type *f64 = Type::getDoubleTy(module.getContext());
++  Value *asFloat = builder.CreateBitCast(bits, Type::getFloatTy(module.getContext()));
++  // Constrained, so InstCombine cannot narrow a later fma/fmul back to float
++  // (that changed rounding under RZ in paired_single_test).
++  Value *widened = builder.CreateConstrainedFPCast(
++      Intrinsic::experimental_constrained_fpext, asFloat, f64, nullptr,
++      "psq.widen", nullptr, std::nullopt, fp::ebIgnore);
++  Value *isNaN = builder.CreateAnd(
++      builder.CreateICmpEQ(exponent, builder.getInt32(255)),
++      builder.CreateICmpNE(fraction, builder.getInt32(0)));
++  // A single subnormal must not go through fcvt either: with FPSCR[NI] set the
++  // generated code runs with FPCR.FZ, which would flush it, while the PowerPC
++  // load keeps it exact. fraction * 2^-149 is exact (23-bit integer, normal
++  // double result), so build it directly and copy the sign bit.
+   Value *isSubnormal =
+       builder.CreateAnd(builder.CreateICmpEQ(exponent, builder.getInt32(0)),
+                         builder.CreateICmpNE(fraction, builder.getInt32(0)));
+-  return builder.CreateBitCast(
+-      builder.CreateSelect(isSubnormal, subnormal, regular),
+-      Type::getDoubleTy(module.getContext()));
++  Value *magnitude = builder.CreateFMul(
++      builder.CreateUIToFP(fraction, f64),
++      ConstantFP::get(f64, 0x1p-149));
++  Value *signBit = builder.CreateShl(
++      builder.CreateZExt(builder.CreateLShr(bits, 31), i64), 63);
++  Value *subnormalValue = builder.CreateBitCast(
++      builder.CreateOr(builder.CreateBitCast(magnitude, i64), signBit), f64);
++  Value *exactWiden =
++      builder.CreateSelect(isSubnormal, subnormalValue, widened);
++  return builder.CreateSelect(isNaN, builder.CreateBitCast(regular, f64),
++                              exactWiden);
+ }
+ 
+ Value *dequantizePSQInteger(IRBuilder<> &builder, Value *value, Value *scale,
+diff --git a/src/backend/llvm/special_instructions.cpp b/src/backend/llvm/special_instructions.cpp
+index 98b9530..c1a6528 100644
+--- a/src/backend/llvm/special_instructions.cpp
++++ b/src/backend/llvm/special_instructions.cpp
+@@ -51,6 +51,7 @@ void FunctionEmitter::emitStateWrite(const DolIRInstruction &inst) {
+   BasicBlock *resume = BasicBlock::Create(context_, "msr_ee_resume", function_);
+   builder_.CreateCondBr(enabled, exit, resume);
+   builder_.SetInsertPoint(exit);
++  tagExit(DOLRECOMP_EXIT_EE);
+   sideExit(inst.guest_pc + 4u);
+   builder_.SetInsertPoint(resume);
+ }
+diff --git a/src/backend/llvm/state_controls.cpp b/src/backend/llvm/state_controls.cpp
+index 1b2a8dd..c992f4a 100644
+--- a/src/backend/llvm/state_controls.cpp
++++ b/src/backend/llvm/state_controls.cpp
+@@ -37,6 +37,7 @@ void FunctionEmitter::scanStableControls() {
+ }
+ 
+ void FunctionEmitter::initializeEntryControls() {
++  initializeFastmem(); // fastmem base pointers (memory_fast.cpp)
+   Type *i32 = Type::getInt32Ty(context_);
+   for (u32 gqr = 0; gqr < 8; gqr++) {
+     auto slot = static_cast<DolIRStateSlot>(DOLIR_STATE_GQR0 + gqr);
+diff --git a/src/backend/llvm/target.cpp b/src/backend/llvm/target.cpp
+index a67b3da..01398b4 100644
+--- a/src/backend/llvm/target.cpp
++++ b/src/backend/llvm/target.cpp
+@@ -1,6 +1,7 @@
+ #include "backend/llvm/target.h"
+ 
+ #include <array>
++#include <cstdlib>
+ #include <cstring>
+ 
+ #include <llvm/MC/TargetRegistry.h>
+@@ -133,6 +134,11 @@ std::unique_ptr<TargetMachine> createTargetMachine(const TargetProfile &profile,
+   options.AllowFPOpFusion = semantics == DOLLLVM_SEMANTICS_FAST
+                                 ? FPOpFusion::Fast
+                                 : FPOpFusion::Strict;
++  /* MGS fase114: DOLLLVM_MFS=1 moves the cold blocks of profiled functions to
++   * .text.split.* (MachineFunctionSplitter). Codegen only: the IR, and so the
++   * PGO profile hashes, do not change. */
++  if (const char *mfs = std::getenv("DOLLLVM_MFS"); mfs && mfs[0] == '1')
++    options.EnableMachineFunctionSplitter = true;
+   return std::unique_ptr<TargetMachine>(target->createTargetMachine(
+       profile.triple, profile.cpu, profile.features, options, Reloc::PIC_,
+       std::nullopt, codegenLevel(optimization_level)));
+diff --git a/src/backend/llvm/timing.cpp b/src/backend/llvm/timing.cpp
+index 72634d7..54e489e 100644
+--- a/src/backend/llvm/timing.cpp
++++ b/src/backend/llvm/timing.cpp
+@@ -4,6 +4,8 @@
+ #include <llvm/IR/BasicBlock.h>
+ #include <llvm/IR/Constants.h>
+ #include <llvm/IR/Function.h>
++#include <llvm/IR/GlobalVariable.h>
++#include <llvm/IR/Module.h>
+ 
+ namespace dolllvm {
+ 
+@@ -96,33 +98,63 @@ void FunctionEmitter::reloadCallCounters() {
+         guard_cycles_local_);
+ }
+ 
+-void FunctionEmitter::emitBudgetGuard(u32 pc) {
+-  Value *cycles = builder_.CreateAdd(
+-      builder_.CreateLoad(Type::getInt64Ty(context_), guard_cycles_local_),
+-      builder_.CreateLoad(Type::getInt64Ty(context_), cycles_));
++// The guard test shared by both emitBudgetGuard overloads and the rfi tail.
++// Fase 39 C1: with DOLRECOMP_SLICE_GLOBAL=1 the cycle limit is the host global
++// dolrecomp_slice_cycles (256 unless config/slice_cycles) and the step limit
++// dolrecomp_slice_steps (2048); otherwise the constants as before.
++Value *FunctionEmitter::budgetExhausted() {
++  Type *i64 = Type::getInt64Ty(context_);
++  const bool global = sliceGlobalWanted() && !modern_runtime_;
++  auto limit = [&](const char *name, u64 constant) -> Value * {
++    if (!global)
++      return ConstantInt::get(i64, constant);
++    auto *g = cast<GlobalVariable>(module_.getOrInsertGlobal(name, i64));
++    g->setDSOLocal(true);
++    g->setVisibility(GlobalValue::HiddenVisibility);
++    return builder_.CreateLoad(i64, g);
++  };
++  Value *cycles =
++      builder_.CreateAdd(builder_.CreateLoad(i64, guard_cycles_local_),
++                         builder_.CreateLoad(i64, cycles_));
+   Value *overCycles = builder_.CreateICmpUGE(
+-      cycles, modern_runtime_ ? builder_.CreateLoad(Type::getInt64Ty(context_),
+-                                                    builder_.CreateStructGEP(
+-                                                        chainType(), chain_, 4))
+-                              : static_cast<Value *>(ConstantInt::get(
+-                                    Type::getInt64Ty(context_), 256)));
++      cycles,
++      modern_runtime_
++          ? builder_.CreateLoad(
++                i64, builder_.CreateStructGEP(chainType(), chain_, 4))
++          : limit("dolrecomp_slice_cycles", 256));
+   Value *exhausted = overCycles;
+   if (!native_abi_ || !cold_escapes_) {
+-    Value *steps =
+-        builder_.CreateLoad(Type::getInt64Ty(context_), guard_steps_);
+-    Value *nextSteps = builder_.CreateAdd(
+-        steps, ConstantInt::get(Type::getInt64Ty(context_), 1));
++    Value *steps = builder_.CreateLoad(i64, guard_steps_);
++    Value *nextSteps = builder_.CreateAdd(steps, ConstantInt::get(i64, 1));
+     builder_.CreateStore(nextSteps, guard_steps_);
+-    Value *overSteps = builder_.CreateICmpUGE(
+-        nextSteps, ConstantInt::get(Type::getInt64Ty(context_), 2048));
++    Value *overSteps =
++        builder_.CreateICmpUGE(nextSteps, limit("dolrecomp_slice_steps", 2048));
+     exhausted = builder_.CreateOr(overCycles, overSteps);
+   }
++  return exhausted;
++}
++
++void FunctionEmitter::emitBudgetGuard(u32 pc) {
++  Value *exhausted = budgetExhausted();
+   BasicBlock *run = BasicBlock::Create(context_, "budget_run", function_);
+   BasicBlock *exit = BasicBlock::Create(context_, "budget_exit", function_);
+   builder_.CreateCondBr(exhausted, exit, run);
+   builder_.SetInsertPoint(exit);
++  tagExit(DOLRECOMP_EXIT_BUDGET);
+   sideExit(pc);
+   builder_.SetInsertPoint(run);
+ }
+ 
++void FunctionEmitter::emitBudgetGuard(Value *pc) {
++  Value *exhausted = budgetExhausted();
++  BasicBlock *run = BasicBlock::Create(context_, "budget_run", function_);
++  BasicBlock *exit = BasicBlock::Create(context_, "budget_exit", function_);
++  builder_.CreateCondBr(exhausted, exit, run);
++  builder_.SetInsertPoint(exit);
++  tagExit(DOLRECOMP_EXIT_BUDGET);
++  materialize(pc);
++  returnFromBody();
++  builder_.SetInsertPoint(run);
++}
++
+ } // namespace dolllvm
+diff --git a/tests/llvm_fastmem_fixture.cpp b/tests/llvm_fastmem_fixture.cpp
+new file mode 100644
+index 0000000..1db050f
+--- /dev/null
++++ b/tests/llvm_fastmem_fixture.cpp
+@@ -0,0 +1,136 @@
++// FASTMEM fixture (Twin Snakes port, 22/11/2026).
++//
++// Builds small guest functions with DolLLVMOptions::fastmem_low_base set to
++// 0x7E000000 (the Twin Snakes layout: DOLRECOMP_MEM2_BASE=0x3E000000) for
++// llvm_fastmem_test, plus an AArch64 (Cortex-A57) object of the same code
++// with and without fastmem so the access sequences can be compared.
++#include "backend/llvm/llvm_backend.h"
++#include "cpu/cpu.h"
++#include "ir/dolir_builder.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++
++#define CHECK(x)                                                               \
++  do {                                                                         \
++    if (!(x)) {                                                                \
++      std::fprintf(stderr, "check failed: %s:%d: %s\n", __FILE__, __LINE__,    \
++                   #x);                                                        \
++      return 1;                                                                \
++    }                                                                          \
++  } while (0)
++
++static u32 dform(u32 op, u32 d, u32 a, u32 imm) {
++  return (op << 26) | (d << 21) | (a << 16) | (imm & 0xFFFFu);
++}
++
++static u32 xform(u32 xo, u32 d, u32 a, u32 b) {
++  return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (xo << 1);
++}
++
++static bool add_chunk(DolIRModule *module, const u32 *words, u32 count,
++                      u32 address) {
++  PPCInst *instructions = new PPCInst[count];
++  for (u32 i = 0; i < count; i++)
++    instructions[i] = ppc_decode(words[i], address + i * 4u);
++  const bool result = dolir_build_chunk(module, instructions, count, address);
++  delete[] instructions;
++  return result;
++}
++
++int main(int argc, char **argv) {
++  CHECK(argc == 2);
++  // The checked fallback reads the second window with the generator's base,
++  // as in the Twin Snakes generation.
++#ifdef _WIN32
++  _putenv("DOLRECOMP_MEM2_BASE=0x3E000000");
++#else
++  setenv("DOLRECOMP_MEM2_BASE", "0x3E000000", 1);
++#endif
++  const u32 blr = 0x4E800020u;
++  DolIRModule module;
++  dolir_module_init(&module);
++
++  // 0x80005000: lwz r3,0(r4); stw r3,4(r4); addi r5,r5,1; blr
++  const u32 word_copy[] = {dform(32, 3, 4, 0), dform(36, 3, 4, 4),
++                           dform(14, 5, 5, 1), blr};
++  CHECK(add_chunk(&module, word_copy, 4, 0x80005000u));
++
++  // 0x80005100: every width and sign through one base register.
++  const u32 widths[] = {
++      dform(34, 6, 4, 1),   // lbz  r6,1(r4)
++      dform(40, 7, 4, 2),   // lhz  r7,2(r4)
++      dform(42, 8, 4, 2),   // lha  r8,2(r4)
++      dform(50, 1, 4, 8),   // lfd  f1,8(r4)
++      dform(48, 2, 4, 4),   // lfs  f2,4(r4)
++      dform(38, 6, 4, 16),  // stb  r6,16(r4)
++      dform(44, 7, 4, 18),  // sth  r7,18(r4)
++      dform(54, 1, 4, 24),  // stfd f1,24(r4)
++      dform(52, 2, 4, 32),  // stfs f2,32(r4)
++      dform(32, 9, 4, -4),  // lwz  r9,-4(r4)
++      blr};
++  CHECK(add_chunk(&module, widths, 11, 0x80005100u));
++
++  // 0x80005200: psq_l f1,0(r4),0,0; psq_st f1,8(r4),0,0 (GQR0 quantisation)
++  const u32 paired[] = {0xE0240000u, 0xF0240008u, blr};
++  CHECK(add_chunk(&module, paired, 3, 0x80005200u));
++
++  // 0x80005300: lwzx r3,r4,r5; stwx r3,r4,r6
++  const u32 indexed[] = {xform(23, 3, 4, 5), xform(151, 3, 4, 6), blr};
++  CHECK(add_chunk(&module, indexed, 3, 0x80005300u));
++
++  // 0x80005400: lis r4,0x7F00; lwz r3,0x100(r4); stw r3,0x104(r4) (constant
++  // address in the low window)
++  const u32 constant[] = {dform(15, 4, 0, 0x7F00), dform(32, 3, 4, 0x100),
++                          dform(36, 3, 4, 0x104), blr};
++  CHECK(add_chunk(&module, constant, 4, 0x80005400u));
++
++  // 0x80005500: stack frame: stwu r1,-32(r1); stw r3,8(r1); lwz r4,8(r1);
++  // addi r1,r1,32
++  const u32 stack[] = {dform(37, 1, 1, -32), dform(36, 3, 1, 8),
++                       dform(32, 4, 1, 8), dform(14, 1, 1, 32), blr};
++  CHECK(add_chunk(&module, stack, 5, 0x80005500u));
++
++  CHECK(dolir_verify(&module, stderr));
++  DolLLVMOptions options{};
++  options.optimization_level = 2;
++  options.verify = 1;
++  options.fixed_memory_layout = 1;
++  options.ram_size = GC_MAIN_RAM_SIZE;
++  options.mem2_size = 32u * 1024u * 1024u;
++  options.fastmem_low_base = 0x7E000000u;
++  options.emit_ir = 1;
++  const std::string ir = std::string(argv[1]) + ".ll";
++  options.ir_path = ir.c_str();
++  CHECK(dolllvm_emit_object(&module, argv[1], &options, stderr));
++  CHECK(dolllvm_object_matches_options(argv[1], &options));
++
++  // The fingerprint must tell fastmem objects apart.
++  char plain[1024], fast[1024];
++  DolLLVMOptions plainOptions{};
++  CHECK(dolllvm_codegen_fingerprint(&plainOptions, plain, sizeof(plain)));
++  CHECK(dolllvm_codegen_fingerprint(&options, fast, sizeof(fast)));
++  CHECK(std::string(plain) != std::string(fast));
++  CHECK(std::string(fast).find("+fastmem-v1") != std::string::npos);
++
++  // Cortex-A57 objects, with and without fastmem, for inspection.
++  options.target_profile = DOLLLVM_TARGET_AARCH64_A57;
++  const std::string a57 = std::string(argv[1]) + ".a57";
++  const std::string a57ir = a57 + ".ll";
++  options.ir_path = a57ir.c_str();
++  CHECK(dolllvm_emit_object(&module, a57.c_str(), &options, stderr));
++  options.fastmem_low_base = 0;
++  const std::string a57plain = std::string(argv[1]) + ".a57.plain";
++  const std::string a57plainir = a57plain + ".ll";
++  options.ir_path = a57plainir.c_str();
++  CHECK(dolllvm_emit_object(&module, a57plain.c_str(), &options, stderr));
++  options.fastmem_low_base = 0x7E000000u;
++  options.no_reservation = 1;
++  const std::string a57nores = std::string(argv[1]) + ".a57.noresv";
++  const std::string a57noresir = a57nores + ".ll";
++  options.ir_path = a57noresir.c_str();
++  CHECK(dolllvm_emit_object(&module, a57nores.c_str(), &options, stderr));
++  dolir_module_free(&module);
++  return 0;
++}
+diff --git a/tests/llvm_fastmem_test.c b/tests/llvm_fastmem_test.c
+new file mode 100644
+index 0000000..b7fc21b
+--- /dev/null
++++ b/tests/llvm_fastmem_test.c
+@@ -0,0 +1,236 @@
++/* FASTMEM execution test (Twin Snakes port, 22/11/2026).
++ *
++ * Runs the functions built by llvm_fastmem_fixture (fastmem_low_base =
++ * 0x7E000000) against a host block laid out as the runtime must lay it out:
++ * [32 MB low window 0x7E000000..0x7FFFFFFF][24 MB MEM1], cpu->ram = MEM1,
++ * cpu->exram = the low window. Every access is checked against the guest
++ * semantics of the upstream path: cached and uncached MEM1, the low window
++ * and its 0x3E000000 alias, both window ends, a straddling access, MMIO and
++ * unmapped addresses (external read/write), byte order, sign extension,
++ * float conversion, paired-single quantisation and the reservation. */
++#include "cpu/cpu.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++void func_80005000(CPUState* cpu);
++void func_80005100(CPUState* cpu);
++void func_80005200(CPUState* cpu);
++void func_80005300(CPUState* cpu);
++void func_80005400(CPUState* cpu);
++void func_80005500(CPUState* cpu);
++
++#define CHECK(x) do { if (!(x)) { fprintf(stderr, "check failed: %s:%d: %s\n", \
++    __FILE__, __LINE__, #x); return 1; } } while (0)
++
++#define LOW_BASE 0x7E000000u
++#define LOW_SIZE (32u * 1024u * 1024u)
++
++static u8* block;
++static u32 reads, writes, last_read, last_write;
++static u64 last_value;
++
++static u8* host(u32 addr) {
++    if (addr >= LOW_BASE && addr < 0x80000000u) return block + (addr - LOW_BASE);
++    u32 n = addr & ~0x40000000u;
++    if (n >= 0x80000000u && n < 0x80000000u + GC_MAIN_RAM_SIZE)
++        return block + LOW_SIZE + (n - 0x80000000u);
++    if (n >= 0x3E000000u && n < 0x40000000u) return block + (n - 0x3E000000u);
++    return NULL;
++}
++
++static void put32(u32 addr, u32 v) {
++    u8* p = host(addr);
++    p[0] = (u8)(v >> 24); p[1] = (u8)(v >> 16); p[2] = (u8)(v >> 8); p[3] = (u8)v;
++}
++
++static u32 get32(u32 addr) {
++    u8* p = host(addr);
++    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
++}
++
++static u64 ext_read(CPUState* cpu, u32 ea, u8 size) {
++    (void)cpu; (void)size;
++    reads++;
++    last_read = ea;
++    return 0xA1B2C3D4u;
++}
++
++static void ext_write(CPUState* cpu, u32 ea, u64 value, u8 size) {
++    (void)cpu; (void)size;
++    writes++;
++    last_write = ea;
++    last_value = value;
++}
++
++static void prepare(CPUState* cpu, u32 pc) {
++    cpu->pc = pc;
++    cpu->lr = 0x81234567u;
++    cpu->exception = 0;
++    cpu->program_exception = 0;
++    cpu->msr = 1u << 13;
++    cpu->hid2 = PPC_HID2_LSQE | PPC_HID2_PSE;
++    reads = writes = 0;
++}
++
++/* lwz r3,0(r4); stw r3,4(r4) at an address mapped in host memory. */
++static int copy_mapped(CPUState* cpu, u32 addr, u32 value) {
++    prepare(cpu, 0x80005000u);
++    cpu->gpr[4] = addr;
++    cpu->gpr[5] = 7;
++    put32(addr, value);
++    put32(addr + 4u, 0);
++    cpu->reserve_addr = addr + 4u;
++    cpu->reserve_valid = true;
++    func_80005000(cpu);
++    if (cpu->gpr[3] != value || cpu->gpr[5] != 8 || get32(addr + 4u) != value ||
++        reads || writes || cpu->reserve_valid || cpu->pc != 0x81234564u) {
++        fprintf(stderr, "mapped copy failed at 0x%08X\n", addr);
++        return 0;
++    }
++    return 1;
++}
++
++/* Same function on an address that must go to the external handlers. */
++static int copy_external(CPUState* cpu, u32 addr) {
++    prepare(cpu, 0x80005000u);
++    cpu->gpr[4] = addr;
++    cpu->gpr[5] = 1;
++    func_80005000(cpu);
++    if (cpu->gpr[3] != 0xA1B2C3D4u || cpu->gpr[5] != 2 || reads != 1 ||
++        writes != 1 || last_read != addr || last_write != addr + 4u ||
++        (u32)last_value != 0xA1B2C3D4u) {
++        fprintf(stderr, "external copy failed at 0x%08X\n", addr);
++        return 0;
++    }
++    return 1;
++}
++
++static int widths(CPUState* cpu, u32 addr) {
++    prepare(cpu, 0x80005100u);
++    cpu->gpr[4] = addr;
++    put32(addr - 4u, 0x0BADF00Du);
++    put32(addr, 0x12F38001u);        /* byte 1 = 0xF3, half at 2 = 0x8001 */
++    put32(addr + 4u, 0x3FC00000u);   /* 1.5f */
++    put32(addr + 8u, 0x400921FBu);   /* pi */
++    put32(addr + 12u, 0x54442D18u);
++    for (u32 i = 16; i < 40; i += 4) put32(addr + i, 0);
++    func_80005100(cpu);
++    CHECK(cpu->gpr[6] == 0xF3u);
++    CHECK(cpu->gpr[7] == 0x8001u);
++    CHECK(cpu->gpr[8] == 0xFFFF8001u);
++    CHECK(cpu->gpr[9] == 0x0BADF00Du);
++    CHECK(cpu->fpr[1] == 3.141592653589793);
++    CHECK(cpu->fpr[2] == 1.5);
++    CHECK(host(addr + 16u)[0] == 0xF3u);
++    CHECK(host(addr + 18u)[0] == 0x80u && host(addr + 19u)[0] == 0x01u);
++    CHECK(get32(addr + 24u) == 0x400921FBu && get32(addr + 28u) == 0x54442D18u);
++    CHECK(get32(addr + 32u) == 0x3FC00000u);
++    CHECK(!reads && !writes);
++    return 1;
++}
++
++static int paired(CPUState* cpu, u32 addr) {
++    prepare(cpu, 0x80005200u);
++    cpu->gqr[0] = 0;
++    cpu->gpr[4] = addr;
++    put32(addr, 0x3FA00000u);
++    put32(addr + 4u, 0xC0200000u);
++    put32(addr + 8u, 0);
++    put32(addr + 12u, 0);
++    func_80005200(cpu);
++    CHECK(get32(addr + 8u) == 0x3FA00000u && get32(addr + 12u) == 0xC0200000u);
++
++    prepare(cpu, 0x80005200u);
++    cpu->gqr[0] = 0x00040004u; /* u8, scale 0, both directions */
++    cpu->gpr[4] = addr;
++    host(addr)[0] = 10u;
++    host(addr + 1u)[0] = 20u;
++    host(addr + 8u)[0] = 0;
++    host(addr + 9u)[0] = 0;
++    func_80005200(cpu);
++    CHECK(host(addr + 8u)[0] == 10u && host(addr + 9u)[0] == 20u);
++    CHECK(!reads && !writes);
++    return 1;
++}
++
++int main(void) {
++    CPUState cpu;
++    CHECK(cpu_init(&cpu));
++    u8* own_ram = cpu.ram;
++    block = (u8*)calloc(1, LOW_SIZE + GC_MAIN_RAM_SIZE);
++    CHECK(block != NULL);
++    cpu.ram = block + LOW_SIZE;
++    cpu.ram_size = GC_MAIN_RAM_SIZE;
++    cpu.exram = block;
++    cpu.exram_size = LOW_SIZE;
++    cpu.external_read = ext_read;
++    cpu.external_write = ext_write;
++
++    /* Fast path: base register well inside the window. */
++    CHECK(copy_mapped(&cpu, 0x80000400u, 0x11223344u));
++    CHECK(copy_mapped(&cpu, 0x80C00001u, 0x55667788u));   /* unaligned */
++    CHECK(copy_mapped(&cpu, 0x7F000100u, 0x99AABBCCu));   /* REL window */
++    CHECK(copy_mapped(&cpu, 0x7FFFFFFCu, 0x0102A0B0u));   /* window seam */
++    /* Checked path, still mapped. */
++    CHECK(copy_mapped(&cpu, 0xC0000410u, 0xDEADBEEFu));   /* uncached */
++    CHECK(copy_mapped(&cpu, 0x7E000000u, 0xCAFEF00Du));   /* window start */
++    CHECK(copy_mapped(&cpu, 0x817FFFF0u, 0x13579BDFu));   /* MEM1 end */
++    CHECK(copy_mapped(&cpu, 0x3E000100u, 0x2468ACE0u));   /* upstream alias */
++    /* External: straddling the end, past MEM1, MMIO, unmapped. */
++    CHECK(copy_external(&cpu, 0x817FFFFDu));
++    CHECK(copy_external(&cpu, 0x81800000u));
++    CHECK(copy_external(&cpu, 0xCC000000u));
++    CHECK(copy_external(&cpu, 0x00000100u));
++    CHECK(copy_external(&cpu, 0xBE000100u));
++    CHECK(copy_external(&cpu, 0xFFF00100u));
++
++    CHECK(widths(&cpu, 0x80000800u));
++    CHECK(widths(&cpu, 0x7F200800u));
++    CHECK(widths(&cpu, 0xC0000900u));
++    CHECK(paired(&cpu, 0x80000A00u));
++    CHECK(paired(&cpu, 0x7F000A00u));
++    CHECK(paired(&cpu, 0xC0000B00u));
++
++    /* Indexed form: base is the full address. */
++    prepare(&cpu, 0x80005300u);
++    cpu.gpr[4] = 0x80001000u; cpu.gpr[5] = 0x10u; cpu.gpr[6] = 0x20u;
++    put32(0x80001010u, 0x31415926u);
++    func_80005300(&cpu);
++    CHECK(cpu.gpr[3] == 0x31415926u && get32(0x80001020u) == 0x31415926u);
++    CHECK(!reads && !writes);
++    prepare(&cpu, 0x80005300u);
++    cpu.gpr[4] = 0xCC000000u; cpu.gpr[5] = 0x8u; cpu.gpr[6] = 0x10u;
++    func_80005300(&cpu);
++    CHECK(reads == 1 && writes == 1 && last_read == 0xCC000008u &&
++          last_write == 0xCC000010u);
++
++    /* Constant address in the low window. */
++    prepare(&cpu, 0x80005400u);
++    put32(0x7F000100u, 0x27182818u);
++    func_80005400(&cpu);
++    CHECK(cpu.gpr[3] == 0x27182818u && get32(0x7F000104u) == 0x27182818u);
++    CHECK(cpu.gpr[4] == 0x7F000000u && !reads && !writes);
++
++    /* Stack frame through r1 in MEM1 and in the low window. */
++    u32 stacks[2] = {0x80002000u, 0x7F100000u};
++    for (u32 i = 0; i < 2; i++) {
++        prepare(&cpu, 0x80005500u);
++        cpu.gpr[1] = stacks[i];
++        cpu.gpr[3] = 0x600DCAFEu + i;
++        func_80005500(&cpu);
++        CHECK(cpu.gpr[1] == stacks[i]);
++        CHECK(get32(stacks[i] - 32u) == stacks[i]);       /* back chain */
++        CHECK(get32(stacks[i] - 24u) == 0x600DCAFEu + i);
++        CHECK(cpu.gpr[4] == 0x600DCAFEu + i && !reads && !writes);
++    }
++
++    cpu.ram = own_ram;
++    cpu.exram = NULL;
++    cpu.exram_size = 0;
++    cpu_free(&cpu);
++    free(block);
++    puts("llvm_fastmem: ok");
++    return 0;
++}

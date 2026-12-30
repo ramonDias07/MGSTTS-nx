@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Build local copies of two devkitA64 archives with pointer tables in RELRO.
+"""Build local copies of three devkitA64 archives with pointer tables in RELRO.
 
 The NRO is a PIE. hbloader write-protects .rodata before the program runs, so
 constant tables that hold pointers must live in .data.rel.ro instead:
 
   sysbase  libsysbase.a: move .rodata.dotab_stdnull (iosupport.o).
+  libc     libc.a:       move .rodata._C_time_locale (timelocal.o).
   stdcxx   libstdc++.a:  move every .rodata._ZTI* / .rodata._ZTV* section
                          (RTTI and vtables).
 
@@ -31,19 +32,26 @@ def run(*args, cwd=None, capture=False) -> str:
     return result.stdout if capture else ""
 
 
-def sysbase(devkitpro: Path, output: Path) -> None:
-    source = devkitpro / "devkitA64" / "aarch64-none-elf" / "lib" / "libsysbase.a"
-    member = "libsysbase_libsysbase_a-iosupport.o"
+def one_member(devkitpro: Path, output: Path, archive: str, member: str, section: str) -> None:
+    source = devkitpro / "devkitA64" / "aarch64-none-elf" / "lib" / archive
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         run(tool(devkitpro, "ar"), "x", str(source), member, cwd=work)
         obj = Path(work) / member
-        patched = Path(work) / "iosupport-relro.o"
+        patched = Path(work) / "relro.o"
         run(tool(devkitpro, "objcopy"), "--rename-section",
-            ".rodata.dotab_stdnull=.data.rel.ro.dotab_stdnull", str(obj), str(patched))
+            f".rodata.{section}=.data.rel.ro.{section}", str(obj), str(patched))
         shutil.copyfile(patched, obj)
         shutil.copyfile(source, output)
         run(tool(devkitpro, "ar"), "r", str(output), member, cwd=work)
         run(tool(devkitpro, "ranlib"), str(output))
+
+
+def sysbase(devkitpro: Path, output: Path) -> None:
+    one_member(devkitpro, output, "libsysbase.a", "libsysbase_libsysbase_a-iosupport.o", "dotab_stdnull")
+
+
+def libc(devkitpro: Path, output: Path) -> None:
+    one_member(devkitpro, output, "libc.a", "libc_a-timelocal.o", "_C_time_locale")
 
 
 SECTION = re.compile(r"\[\s*\d+\]\s+(\.rodata\._ZT[IV]\S*)\s")
@@ -78,13 +86,13 @@ def stdcxx(devkitpro: Path, output: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("archive", choices=["sysbase", "stdcxx"])
+    ap.add_argument("archive", choices=["sysbase", "libc", "stdcxx"])
     ap.add_argument("--devkitpro", required=True, type=Path)
     ap.add_argument("--output", required=True, type=Path)
     args = ap.parse_args()
     args.output = args.output.resolve()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    (sysbase if args.archive == "sysbase" else stdcxx)(args.devkitpro.resolve(), args.output)
+    {"sysbase": sysbase, "libc": libc, "stdcxx": stdcxx}[args.archive](args.devkitpro.resolve(), args.output)
 
 
 if __name__ == "__main__":

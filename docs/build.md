@@ -1,74 +1,50 @@
-# Compilar e instalar
+# Build guide
 
-O build parte dos **dois discos PAL** (`GGSPA4`) de *Metal Gear Solid: The Twin Snakes*. O script confere o SHA-1 de `sys/main.dol` e `files/shared/mgso_pal.rel` nos dois discos, gera o código do jogo com o DolRecomp e compila o NRO. Tudo o que vem do disco fica na sua máquina, em `assets/` e `out/`, fora do Git.
+You need your own two discs, European (`GGSPA4`) or US (`GGSEA4`). The script checks the SHA-1 of `sys/main.dol` and of the overlay (`files/shared/mgso_pal.rel` or `mgso.rel`) on both discs, generates the game code with DolRecomp and builds the NRO. Everything that comes from the discs stays on your machine, in `assets/` and `out/`, outside Git.
 
-> O port ainda não é jogável. Compile para testar ou ajudar no diagnóstico.
+To play, you don't need any of this: use the release and its installer.
 
-## 1. Preparar as ferramentas
+## 1. Tools
 
-- Git, CMake 3.20 ou superior, Ninja e Python 3.11 ou superior.
-- Um compilador C/C++ para o PC (Clang ou GCC; no Windows, LLVM-MinGW) para compilar o DolRecomp.
-- Para o backend LLVM: LLVM 19 ou 20 com os arquivos CMake (`LLVM_DIR`). O DolRecomp recusa versões mais novas.
-- devkitPro com devkitA64, libnx, deko3d e as ferramentas Switch (`nacptool`, `elf2nro`). [devkitPro](https://devkitpro.org/wiki/Getting_Started)
-
-Na raiz do repositório, baixe as dependências nas versões fixadas e aplique os patches. Isso cria `extern/`.
+- Git, CMake 3.20 or newer, Ninja and Python 3.11 or newer.
+- A C/C++ compiler for the PC (Clang or GCC; LLVM-MinGW on Windows).
+- LLVM 19 or 20 with its CMake files (`LLVM_DIR`), for DolRecomp's LLVM backend.
+- devkitPro with devkitA64, libnx, deko3d and the Switch tools.
 
 ```sh
-python tools/prepare_sources.py
-```
-
-Compile o DolRecomp. Para o backend C, use `extern/DolRecomp-c`:
-
-```sh
-cmake -S extern/DolRecomp-c -B out/dolrecomp-c -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build out/dolrecomp-c
-```
-
-Para o backend LLVM, use `extern/DolRecomp-llvm`:
-
-```sh
+python tools/prepare_sources.py          # downloads the pinned sources into extern/ and applies patches/
 cmake -S extern/DolRecomp-llvm -B out/dolrecomp-llvm -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DDOLRECOMP_ENABLE_LLVM=ON -DLLVM_DIR=/caminho/do/llvm-20/lib/cmake/llvm
+  -DDOLRECOMP_ENABLE_LLVM=ON -DLLVM_DIR=/path/to/llvm-20/lib/cmake/llvm
 cmake --build out/dolrecomp-llvm
 ```
 
-## 2. Extrair os discos
-
-Os dois discos ficam no formato de pastas do Dolphin (`sys/` e `files/`). Para imagens `.iso` ou `.gcm`:
+## 2. Extract the discs
 
 ```sh
-python tools/extract_disc.py "/caminho/Disc 1.iso" assets/discs/GGSPA4/disc1
-python tools/extract_disc.py "/caminho/Disc 2.iso" assets/discs/GGSPA4/disc2
+python tools/extract_disc.py "/path/Disc 1.iso" assets/discs/GGSPA4/disc1
+python tools/extract_disc.py "/path/Disc 2.iso" assets/discs/GGSPA4/disc2
 ```
 
-Imagens `.rvz`, `.nkit.iso` ou `.wbfs` precisam ser convertidas antes, por exemplo com `DolphinTool convert -f iso -i disco.rvz -o disco.iso`. O `DolphinTool extract` também gera a mesma estrutura.
+Use `GGSEA4` for the US discs. The installer can also extract them, including RVZ, NKit and CISO images.
 
-## 3. Gerar o código e compilar
-
-`--dolrecomp` aponta para o executável da etapa 1. No Windows use os nomes com `.exe`. `--devkitpro` aponta para a pasta que contém `devkitA64`, `libnx` e `tools`.
+## 3. Generate the code and build
 
 ```sh
-python tools/build.py --discs assets/discs/GGSPA4 \
-  --dolrecomp out/dolrecomp-c/dolrecomp --devkitpro /opt/devkitpro
+python tools/build.py --region pal --dolrecomp out/dolrecomp-llvm/dolrecomp --devkitpro /opt/devkitpro
+python tools/build.py --region us  --dolrecomp out/dolrecomp-llvm/dolrecomp --devkitpro /opt/devkitpro
 ```
 
-Para a variante LLVM, acrescente `--backend llvm` e use o `dolrecomp` de `out/dolrecomp-llvm`. Ela gera `MGSTTS-llvm.nro` e grava o log em `MGSTTS-llvm.log`, então as duas variantes podem ficar na mesma pasta do SD.
+The generated code takes about 2 GB per version. Use `--skip-generate` to rebuild without generating it again. For the US version, `tools/make_us_port.py` first makes a copy of the port with every game address moved to the US build (`tools/us/addresses.txt`).
 
-O script gera o código em `out/gen-c/` ou `out/gen-llvm/` (cerca de 300 MB em C; perto de 2 GB em LLVM), compila em `out/build-<backend>/` e monta `out/sd/switch/MGSTTS/`. Para recompilar sem gerar de novo, use `--skip-generate`.
+The release was also optimized with a profile recorded while playing (PGO). That profile is not published. With your own `.profdata`, pass `--profile-use`; without it the game works, but slower.
 
-## 4. Copiar para o Switch
+The result is in `out/sd/switch/`. Copy it to the SD card and add the game data made by the installer.
 
-Copie `out/sd/switch/MGSTTS/` para `/switch/` no cartão e acrescente os dois discos extraídos:
+## 4. Installer (Windows)
 
-```text
-/switch/MGSTTS/
-  MGSTTS.nro                  (ou MGSTTS-llvm.nro)
-  config/symbols/...          mapas de símbolos do msg-twinsnakes-recomp, usados no log
-  discs/GGSPA4/disc1/sys/...  e disc1/files/...
-  discs/GGSPA4/disc2/sys/...  e disc2/files/...
-  log/MGSTTS.log              criado na execução
+```sh
+cmake -S installer -B out/build-installer -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build-installer
 ```
 
-Abra o Homebrew Menu em modo aplicativo, segurando `R` ao iniciar um jogo, ou use um forwarder, e selecione o NRO. O log é sobrescrito a cada execução; copie-o antes de testar de novo.
-
-`assets/`, `extern/` e `out/` são resultados locais e ficam fora do Git.
+It compiles the shaders with the same generator and the same compiler (uam) as the NRO. `installer/res/keys-mgs7.bin` is only the list of GPU states seen while playing; the shaders themselves are made on your PC.

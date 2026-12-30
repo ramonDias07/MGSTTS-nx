@@ -6,7 +6,7 @@
 Creates:
     extern/msg-twinsnakes-recomp  alphanu1/msg-twinsnakes-recomp + patches/msg-twinsnakes-recomp-nx.patch
     extern/DolRecomp-c            ExpansionPak/DolRecomp + upstream rel-bss patch (C backend)
-    extern/DolRecomp-llvm         ExpansionPak/DolRecomp + all eight upstream patches (LLVM backend)
+    extern/DolRecomp-llvm         ExpansionPak/DolRecomp + all eight upstream patches + patches/DolRecomp-llvm-nx.patch
     extern/RecompCore             aharonahdoot/RecompCore (GXRuntime and StaticRecomp only)
     extern/ModernGekko            ExpansionPak/ModernGekko (CPU ABI headers only)
     extern/lm-nx                  StevensND/lm-nx (LMNX-Deko3D only) + patches/lmnx-deko3d-nx.patch
@@ -14,6 +14,8 @@ Creates:
 Nothing from the game is downloaded; extern/ is ignored by git.
 """
 import argparse
+import os
+import stat
 import shutil
 import subprocess
 import sys
@@ -38,6 +40,14 @@ SOURCES = {
 
 # DolRecomp patches published by msg-twinsnakes-recomp (tools/patches/).
 DOLRECOMP_C_PATCHES = ["DolRecomp-rel-bss.patch"]
+
+
+def remove_tree(path):
+    """shutil.rmtree that also removes git's read-only pack files (Windows)."""
+    def retry(func, name, _):
+        os.chmod(name, stat.S_IWRITE)
+        func(name)
+    shutil.rmtree(path, onerror=retry)
 
 
 def git(*args, cwd=None):
@@ -79,7 +89,7 @@ def main() -> None:
         if (ext / name).exists():
             if not args.force:
                 sys.exit(f"{ext / name} already exists (use --force)")
-            shutil.rmtree(ext / name)
+            remove_tree(ext / name)
 
     for name in ["msg-twinsnakes-recomp", "RecompCore", "ModernGekko", "lm-nx"]:
         url, commit, sparse = SOURCES[name]
@@ -98,6 +108,8 @@ def main() -> None:
         names = patches or sorted(p.name for p in upstream_patches.glob("DolRecomp-*.patch"))
         for patch in names:
             apply(ext / variant, upstream_patches / patch)
+        if variant == "DolRecomp-llvm":
+            apply(ext / variant, PATCHES / "DolRecomp-llvm-nx.patch")
 
     print(f"ready: {ext}")
 

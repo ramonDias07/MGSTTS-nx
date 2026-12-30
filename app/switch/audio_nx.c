@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+int mgs_menu_audio_muted(void);   /* PORT MENU HOOK (menu_nx.h) */
 
 /* AX emits 160-frame packets at 32 kHz. Keep at least the mixer's 120 ms
    target (3840 frames) in flight, plus a little scheduling slack. */
@@ -141,6 +142,9 @@ void mgs_audio_push(const int16_t* samples, unsigned frames)
                 wave[i].state==AudioDriverWaveBufState_Done) { slot=&wave[i]; break; }
         if (!slot) { dropped+=frames; return; }
         i=(unsigned)(slot-wave);
+        if (mgs_menu_audio_muted())   /* PORT MENU HOOK: MUTE AUDIO, or paused by the menu */
+            memset(audio_mem+i*AUDIO_SLOT_FRAMES*2u,0,(size_t)n*2u*sizeof(int16_t));
+        else
         memcpy(audio_mem+i*AUDIO_SLOT_FRAMES*2u,samples,
                (size_t)n*2u*sizeof(int16_t));
         armDCacheFlush(audio_mem+i*AUDIO_SLOT_FRAMES*2u,
@@ -157,7 +161,10 @@ void mgs_audio_push(const int16_t* samples, unsigned frames)
         }
         pushed+=n; samples+=n*2u; frames-=n;
     }
-    audio_driver_update();
+    /* Fase 112: was audio_driver_update() on every push (one IPC per 5 ms packet, several per st_output loop).
+       The mixer thread calls mgs_audio_queued() -> audio_driver_update_if_due() on every loop pass (sleeps at most
+       1 ms), so a buffer added here reaches the renderer within ~5 ms; the queue target is 3840 frames (120 ms). */
+    audio_driver_update_if_due();
     if (pushed>=next_audio_report) {
         fprintf(stderr,"[audio] health pushed=%llu queued=%u dropped=%llu peak=%u/32768\n",
                 (unsigned long long)pushed,mgs_audio_queued(),

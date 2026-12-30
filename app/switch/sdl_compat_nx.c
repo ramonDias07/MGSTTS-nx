@@ -1,6 +1,7 @@
 #include "sdl_compat_nx.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 struct SDL_Mutex { Mutex value; };
 struct SDL_Condition { CondVar value; };
@@ -21,6 +22,11 @@ struct SDL_Thread {
 static void nx_thread_entry(void* opaque)
 {
     SDL_Thread* thread = (SDL_Thread*)opaque;
+    {   void mgs_core_meter_register(const char*);
+        char nm[16];
+        snprintf(nm, sizeof nm, "sdl%d", (int)svcGetCurrentProcessorNumber());
+        mgs_core_meter_register(nm);
+    }
     thread->result = thread->entry(thread->userdata);
 }
 

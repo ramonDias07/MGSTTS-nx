@@ -1,3 +1,5 @@
 #pragma once
 static constexpr char MGS_GPU_DEKO_VERTEX_GLSL[] = R"MGS_VS(@MGS_GPU_DEKO_VERTEX_GLSL@)MGS_VS";
+/* Fase 20: the same vertex shader fed by real vertex attributes (gx_deko_attr.vert). */
+static constexpr char MGS_GPU_DEKO_VERTEX_ATTR_GLSL[] = R"MGS_VS(@MGS_GPU_DEKO_VERTEX_ATTR_GLSL@)MGS_VS";
 static constexpr char MGS_GPU_DEKO_FRAGMENT_GLSL[] = R"MGS_FS(@MGS_GPU_DEKO_FRAGMENT_GLSL@)MGS_FS";
