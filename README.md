@@ -42,6 +42,13 @@ The European version was played from start to finish on a real Switch. The US ve
 
 Every button can be changed in the menu, tab CONTROLS.
 
+## Which version should I play? I recommend the European one
+
+- **European (PAL):** the version I tested from start to finish on a real Switch, and the one I tuned the optimizations on. It needs 50 steps per second, so it stays closer to full speed in heavy scenes.
+- **US:** it should work well too and gets the same optimizations, but it needs 60 steps per second, so its slowdowns are bigger. It has also been tested much less.
+
+**What about 50 Hz on a 60 Hz screen?** The mismatch is real: some images stay on screen a little longer than others. In my own play it was practically impossible to notice, and much less noticeable than the slowdowns of the US version.
+
 ## ⚡ Want more performance? Use the auto boost
 
 Press `+` and `−` together to open the port menu. The boosts only turn on when the game is heavy, then turn off by themselves.
@@ -80,7 +87,7 @@ This was the first thing I tried, more than once. The short answer: in this game
 
 **Why the limit works in cutscenes but not while playing:** cutscenes were made for it. During them the game itself switches to one step for every two screen refreshes, so 25 per second on the European version and 30 on the US one is their normal speed. Gameplay was made for one step per refresh. With the same limit, Snake, the guards and the timers get only half the steps they need each second on the US version, and 60 % on the European one.
 
-**Why not just change the game so it isn't built this way?** Because there is no source code to change. The disc only has the finished program, made for the GameCube's processor. This port translates that program, instruction by instruction, into native Switch code ahead of time, and replaces the console parts around it (graphics, sound, controls, disc) with native versions. So the Switch runs it natively, but it is still the original logic, with the original rules. The "one step per frame" rule isn't a setting in one place: it is spread over a program with more than 20,000 functions, in every speed, timer, animation and collision that assumes it. Changing it means finding and rewriting each of those by hand, without the original names or notes, and one missed spot can break a door, a boss or a cutscene. Single pieces can be rewritten, and that is how the optimizations here were made, but not the whole game's timing.
+**Why not just change the game so it isn't built this way?** Because there is no source code to change. The disc only has the finished program, made for the GameCube's processor. This port translates that program, instruction by instruction, into native Switch code ahead of time, and replaces the console parts around it (graphics, sound, controls, disc) with native versions. So the Switch runs it natively, but it is still the original logic, with the original rules. The "one step per frame" rule isn't a setting in one place: it is spread over a program with more than 20,000 functions, in every speed, timer, animation and collision that assumes it. Changing it means finding and rewriting each of those by hand, without the original names or notes, and one missed spot can break a door, a boss or a cutscene. Single pieces can be rewritten, and that is how the optimizations here were made, but not the whole game's timing. With the source code it would be more feasible, but still a lot of work.
 
 **What actually limits the game** is mostly the CPU. The heaviest part is one thread running the original game code, but in some places, such as the containers at the start of the US version, the thread that prepares the drawing is close to its limit too. The original code mixes game logic and drawing commands so tightly that splitting them between cores only helped in part, and giving the GPU more work made things slower. What did help was rewriting the expensive pieces as native code one at a time (snow, skinning, curved surfaces, particles) and caching the drawing lists.
 
