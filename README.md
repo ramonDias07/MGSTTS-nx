@@ -44,7 +44,7 @@ Every button can be changed in the menu, tab CONTROLS.
 
 ### Psycho Mantis fight: use controller port 4 (small spoiler)
 
-In the Psycho Mantis fight you need to change the controller port, as on the GameCube. Here you do it in the port menu: press `+` and `−` together, tab **SETTINGS**, and set **Controller port** to **4**. Ports 2 and 3 also work, but only for a while, because he learns them. Set it back to **1** after the fight.
+In the Psycho Mantis fight you need to change the controller port, as on the GameCube. Here you do it in the port menu: press `+` and `−` together, tab **SETTINGS**, and set **Controller port** to **4**. Set it back to **1** after the fight.
 
 ## Which version should I play? I recommend the European one
 
