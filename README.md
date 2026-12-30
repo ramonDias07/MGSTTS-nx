@@ -27,6 +27,16 @@ The European version was played from start to finish on a real Switch. The US ve
 4. Copy the generated `switch` folder to the SD card too, merging it with the first one.
 5. Start the game in application mode (hold `R` while opening a game to get the Homebrew Menu, or use a forwarder). Applet mode does not have enough memory.
 
+## Moving your saves between the two versions
+
+The European and the US version keep separate saves, in different formats. To continue your game on the other version, use the save converter (Windows): `mgstts-nx-save-converter-v1.0.0.zip`.
+
+1. Copy your save file from the SD card to the PC, or put the SD card in the PC. European: `switch/MGSTTS/saves/slot_a.raw`. US: `switch/MGSTTS-USA/saves/slot_a_usa.raw`.
+2. Open `MGSTTS-SaveConverter.exe` and select that file (or drag the file onto the program). It finds out by itself which version the saves are from.
+3. It writes the file for the other version, with the right name and folder, and tells you where. Your original file is not changed.
+
+It works in both directions. The play time is kept.
+
 ## Controls
 
 | Switch | Game |
