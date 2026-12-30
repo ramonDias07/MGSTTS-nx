@@ -42,6 +42,10 @@ The European version was played from start to finish on a real Switch. The US ve
 
 Every button can be changed in the menu, tab CONTROLS.
 
+### Psycho Mantis fight: use controller port 4 (small spoiler)
+
+In the Psycho Mantis fight you need to change the controller port, as on the GameCube. Here you do it in the port menu: press `+` and `−` together, tab **SETTINGS**, and set **Controller port** to **4**. Ports 2 and 3 also work, but only for a while, because he learns them. Set it back to **1** after the fight.
+
 ## Which version should I play? I recommend the European one
 
 - **European (PAL):** the version I tested from start to finish on a real Switch, and the one I tuned the optimizations on. It needs 50 steps per second, so it slows down less often in heavy scenes.
@@ -99,6 +103,7 @@ This was the first thing I tried, more than once. The short answer: in this game
 - Heavy scenes still drop below full speed: chaff grenades with several soldiers close by, some explosions, and a few cutscenes with many effects (the ravens in the Raven fight, for example).
 - Heavy scenes need the CPU boost (on by default). At the base clock they run in slow motion.
 - The US version has less room to spare, because it needs 60 steps per second instead of 50. It has also been tested much less than the European one.
+- **Return to title** (port menu) can sometimes break: the game may freeze or stay on a black or gray screen, right away or later, when you change areas. Save before using it. If it happens, close the game and open it again.
 - Rarely, a surface can blink for a moment.
 - One of the mirrors in the Psycho Mantis room does not reflect correctly.
 - The Japanese version is not supported.
