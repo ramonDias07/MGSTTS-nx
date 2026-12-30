@@ -316,6 +316,10 @@ double SampleCpuLoad(int64_t now) {
   return best;
 }
 
+// NVGPU_GPU_IOCTL_PMU_GET_GPU_LOAD. FASE 196: written in two halves because the PAL -> US converter took the whole number for a
+// game address and changed it, so the US version never had a GPU load and its GPU boost followed the frame rate.
+constexpr u32 kNvGpuGetLoad = (0x8004u << 16) | 0x4715u;
+
 // The GPU load (%) from the driver; -1 = no measure.
 double SampleGpuLoad() {
   if (g_gpu_measure < 0) return -1.0;
@@ -334,7 +338,7 @@ double SampleGpuLoad() {
     g_gpu_measure = 1;
   }
   u32 load = 0;  // per mille
-  const Result rc = nvIoctl(g_nv_fd, 0x80044715u, &load);  // NVGPU_GPU_IOCTL_PMU_GET_GPU_LOAD
+  const Result rc = nvIoctl(g_nv_fd, kNvGpuGetLoad, &load);
   if (R_FAILED(rc)) {
     std::fprintf(stderr, "[clock] GPU load measure: NONE (PMU_GET_GPU_LOAD 0x%X): GPU BOOST follows the frame rate\n",
                  unsigned(rc));

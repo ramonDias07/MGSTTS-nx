@@ -6363,7 +6363,7 @@ void mgs_gpu_timing(uint64_t* submit,uint64_t* nsubmit,uint64_t* fence,uint64_t*
 extern "C" void mgs_log_flush_now(void);   /* port/host/main.c */
 
 namespace {
-RefTextura s_menu_canvas, s_menu_bg;
+RefTextura s_menu_canvas, s_menu_bg, s_menu_last_src;
 struct MenuLayerSlot { RefTextura texture; uint64_t gen = 0; };
 std::array<MenuLayerSlot, MGS_MENU_MAX_LAYERS> s_menu_slots{};
 
@@ -6525,6 +6525,10 @@ int mgs_gpu_menu_present(uint32_t xfb_dest, const uint32_t* bg, unsigned bw, uns
         Paquete pk;
         uint64_t src_serial = 0;
         RefTextura src = menu_xfb_texture(xfb_dest, &src_serial);
+        /* FASE 196: a GPU picture was asked for but its ring entry is being rewritten: keep the last one shown here,
+         * never the CPU picture (it is only right when xfb_dest is 0). */
+        if (src) s_menu_last_src = src;
+        else if (xfb_dest && s_menu_last_src) src = s_menu_last_src;
         if (!src) {
             if (!bg || !bw || !bh) return 0;
             menu_texture(s_menu_bg, bw, bh);

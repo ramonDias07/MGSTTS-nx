@@ -74,7 +74,13 @@ int mgs_video_present(void) {
     if (!mgs_video_pump()) return 0;
     if (s_gpu) {
         /* Already on screen from the GPU: do not cover it with s_fb. */
-        if (mgs_gpu_take_presented()) return 1;
+        if (mgs_gpu_take_presented()) {
+            /* FASE 196: the boot text stayed in s_fb and came back over the game when the counter redrew with no GPU
+             * picture at hand (US, Heliport). The first game picture wipes it. */
+            static int wiped;
+            if (!wiped) { wiped = 1; memset(s_fb, 0, sizeof s_fb); }
+            return 1;
+        }
         mgs_menu_note_cpu_frame();   /* PORT MENU HOOK: CPU picture, with the box / counter over it */
         if (mgs_menu_overlay_active() && mgs_video_menu_present(0, 0)) { mgs_menu_note_present(); return 1; }
         PROF_BEGIN(prof_g0);
