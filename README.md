@@ -61,7 +61,7 @@ This game depends on the CPU boost: at the base clock, heavy scenes run in slow 
 - **GPU BOOST:** turns on only when the GPU load reaches about 85 %.
 - **Power draw (my own tests, handheld):** about 2.9 to 3.7 W, even with the CPU boost on most of the time. This may not hold for the whole game.
 
-## Why isn't it simply locked to 30 fps?
+## Why lowering the ceiling to 30 fps didn't work
 
 This was the first thing I tried, more than once. The short answer: in this game it does not save any work.
 
@@ -69,16 +69,20 @@ This was the first thing I tried, more than once. The short answer: in this game
 
 | What I tried | What happened |
 | --- | --- |
-| Plain 30 fps limit | The game runs at about half speed: fewer steps, so everything moves in slow motion. Some CPU time is left over, but the game cannot use it to catch up. |
+| Plain 30 fps limit | Slow motion: about 60 % speed on the European version and 50 % on the US one. Some CPU time is left over, but the game cannot use it (see below). |
 | "30 full speed": 2 game steps for each image | Correct speed, and it is still in the menu. But in heavy scenes it costs the same as unlocked. |
 | Skipping more images than the game does | With the CPU limited to 1224 MHz, the scenery dropped to about 11 images per second and the game still ran at 85-88 % speed. Removed. |
 | Telling the game the console is faster than it is | Not possible: the game never asks. |
 
 **Why "30 full speed" saves nothing in heavy scenes:** the game already has its own frame skip. When a step runs late, it does not redraw the 3D scene for the next image. So in a heavy scene it is already doing 2 steps and 1 drawing, which is exactly what a 30 fps mode would do. This is also why the FPS counter can show 50 while the scenery itself is only being redrawn 25 times per second.
 
-**What actually limits the game** is the CPU, mostly one thread running the original game code. The original code mixes game logic and drawing commands so tightly that splitting them between cores only helped in part, and giving the GPU more work made things slower. What did help was rewriting the expensive pieces as native code one at a time (snow, skinning, curved surfaces, particles), and that is where the remaining work is.
+**Why the game doesn't use the CPU time left over by a 30 fps limit:** after each step, the game goes to sleep until the next image is due. It doesn't check whether it is behind, and it doesn't work ahead, because the next step needs the buttons you press at that moment. The only way to use that time is to run a second step for each image. That is what "30 full speed" does, and in heavy scenes the second step uses up the time that was saved.
 
-**When the console can't keep up, the game slows down instead of dropping images.** Each step costs about the same on both versions, but the European one needs only 50 per second: at 45 fps it runs at 90 % speed, while the US version runs at 75 %. The US version looks smoother when it holds 60; the European one stays closer to full speed in heavy scenes.
+**Why the limit works in cutscenes but not while playing:** cutscenes were made for it. During them the game itself switches to one step for every two screen refreshes, so 25 per second on the European version and 30 on the US one is their normal speed. Gameplay was made for one step per refresh. With the same limit, Snake, the guards and the timers get only half the steps they need each second on the US version, and 60 % on the European one.
+
+**What actually limits the game** is mostly the CPU. The heaviest part is one thread running the original game code, but in some places, such as the containers at the start of the US version, the thread that prepares the drawing is close to its limit too. The original code mixes game logic and drawing commands so tightly that splitting them between cores only helped in part, and giving the GPU more work made things slower. What did help was rewriting the expensive pieces as native code one at a time (snow, skinning, curved surfaces, particles) and caching the drawing lists.
+
+**When the console can't keep up, two things happen.** First the game redraws the 3D scene less often. If that isn't enough, the game itself slows down. Each step costs about the same on both versions, but the European one needs only 50 per second: at 45 fps it runs at 90 % speed, while the US version runs at 75 %. The US version looks smoother when it holds 60; the European one stays closer to full speed in heavy scenes.
 
 ## Known issues
 
