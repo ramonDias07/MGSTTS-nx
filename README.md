@@ -44,10 +44,10 @@ Every button can be changed in the menu, tab CONTROLS.
 
 ## Which version should I play? I recommend the European one
 
-- **European (PAL):** the version I tested from start to finish on a real Switch, and the one I tuned the optimizations on. It needs 50 steps per second, so it stays closer to full speed in heavy scenes.
+- **European (PAL):** the version I tested from start to finish on a real Switch, and the one I tuned the optimizations on. It needs 50 steps per second, so it slows down less often in heavy scenes. When it does slow down, though, it is easy to see.
 - **US:** it should work well too and gets the same optimizations, but it needs 60 steps per second, so its slowdowns are bigger. It has also been tested much less.
 
-**What about 50 Hz on a 60 Hz screen?** The mismatch is real: some images stay on screen a little longer than others. In my own play it was practically impossible to notice, and much less noticeable than the slowdowns of the US version.
+**What about 50 Hz on a 60 Hz screen?** The mismatch is real: some images stay on screen a little longer than others. In my own play it was practically impossible to notice.
 
 ## ⚡ Want more performance? Use the auto boost
 
