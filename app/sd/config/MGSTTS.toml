@@ -77,3 +77,5 @@ mgs_pad_gatilho_r_leve = "L3"
 # mgs_gx_jogo = false   (file gx_inline present = true)
 # mgs_xf_cpu = false   (file xf_cpu present = true)
 # mgs_log_arquivo = false   (file no_log present = true)
+# At the start, with internet, looks for a new version in the port's GitHub releases and offers to install it. Next start.
+update_check = true

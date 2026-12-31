@@ -21,6 +21,7 @@
 - This repository: GPL-3.0 ([`LICENSE`](../LICENSE)).
 - DolRecomp and ModernGekko: GPL-3.0.
 - RecompCore/GXRuntime: GPL-3.0 in `GXRuntime/LICENSE`; the rest of RecompCore follows Dolphin (GPL-2.0-or-later) and the files in its `LICENSES/`.
+- nlohmann/json 3.11.3 (`app/switch/nlohmann/json.hpp`, used by the auto update): MIT.
 - LM-NX: MIT ([`licenses/lm-nx-MIT.txt`](../licenses/lm-nx-MIT.txt)). Inside LMNX-Deko3D: plume (MIT), uam (zlib), parts of Mesa (MIT), xxHash (BSD-2-Clause) and files derived from SwitchWakerHD (MPL-2.0, per file), as stated in LM-NX's `THIRD_PARTY_NOTICES.md`.
 - zstd: BSD-3-Clause ([license](../installer/third_party/zstd/LICENSE)).
 - **msg-twinsnakes-recomp:** its `THIRD_PARTY.md` says the port is GPL-3.0 (decision of 2026-09-18), but the repository has no `LICENSE` file. This project publishes only a patch over it and downloads the original from GitHub. If its author states another license, the patch will be adjusted or removed.

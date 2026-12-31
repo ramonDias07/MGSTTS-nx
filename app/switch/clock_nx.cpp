@@ -708,6 +708,9 @@ void TickGpu(int want, int64_t now, int64_t dt, bool gap, Reads& reads, double l
     end = now - gg.boost_since_ns >= kBoostMinNs && now - gg.last_need_ns >= kNoNeedNs;
   }
   if (end) {
+    // FASE 202: the base was read when the boost began; if that was before the official profile came back (out of the
+    // dock the GPU returns to ~307 MHz for a moment), the end of the boost left 307 MHz with the profile "active".
+    if (MgsApmActive() && gg.base_hz != 0 && gg.base_hz < 460800000u) gg.base_hz = 460800000u;
     const bool ok = gg.base_hz != 0 ? SetGpu(gg.base_hz) : true;
     if (avg >= 0.0) {
       std::fprintf(stderr, "[clock] gpu boost off after %.1f s (load %.1f%% at %d MHz = %.0f%% at %u MHz) -> %u MHz%s\n",

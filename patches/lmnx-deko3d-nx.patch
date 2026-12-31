@@ -35,7 +35,7 @@ index db42c9c..b97eda8 100644
  target_compile_definitions(lmnx_deko3d PRIVATE LMNX_SHADER_BUILD_ID="${_shader_id}")
  add_library(LMNX::Deko3D ALIAS lmnx_deko3d)
 diff --git a/LMNX-Deko3D/include/lmnx/native_gfx.hpp b/LMNX-Deko3D/include/lmnx/native_gfx.hpp
-index a21446a..4225292 100644
+index a21446a..a1e5be4 100644
 --- a/LMNX-Deko3D/include/lmnx/native_gfx.hpp
 +++ b/LMNX-Deko3D/include/lmnx/native_gfx.hpp
 @@ -27,6 +27,8 @@ struct Pipeline : Recurso<plume::RenderPipeline> {
@@ -123,6 +123,15 @@ index a21446a..4225292 100644
      ~Contexto();
      Contexto(const Contexto&) = delete;
      Contexto& operator=(const Contexto&) = delete;
+@@ -93,6 +135,8 @@ public:
+     // Wait for the submission fence before releasing packets or reusing staging. Notify CPU readbacks after the
+     // fence.
+     void ejecutar(const Paquete& paquete);
++    void ejecutar(Paquete&& paquete);   // Twin Snakes FASE 207: the slot takes the packet over instead of deep-copying it
++    void ejecutarEn(const Paquete& paquete, Paquete* propio);
+     uint32_t ancho() const;
+     uint32_t alto() const;
+     void esperarVblank();
 diff --git a/LMNX-Deko3D/include/lmnx/shader_source.hpp b/LMNX-Deko3D/include/lmnx/shader_source.hpp
 index 8ba1a64..1e9fa5b 100644
 --- a/LMNX-Deko3D/include/lmnx/shader_source.hpp
@@ -247,7 +256,7 @@ index 6ca19f3..4fd23df 100644
      plume::Deko3DSetOptions(opciones);
      return plume::CreateDeko3DInterface();
 diff --git a/LMNX-Deko3D/src/native_gfx.cpp b/LMNX-Deko3D/src/native_gfx.cpp
-index a30c4cf..a76fb5f 100644
+index a30c4cf..c17ea5a 100644
 --- a/LMNX-Deko3D/src/native_gfx.cpp
 +++ b/LMNX-Deko3D/src/native_gfx.cpp
 @@ -48,8 +48,8 @@ void region(const RefTextura& t, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
@@ -273,7 +282,7 @@ index a30c4cf..a76fb5f 100644
 +    // no draw in flight can ever read an entry that is being rewritten. Entries are handed out in address order
 +    // first and only then recycled round-robin.
 +    struct TablaFija {
-+        static constexpr uint32_t kImagenes = 2048, kSamplers = 64;
++        static constexpr uint32_t kImagenes = 4096, kSamplers = 64;   // Twin Snakes FASE 201: 2048 filled up in long sessions (the texture cache alone has 2048 slots)
 +        std::unique_ptr<RenderDescriptorSet> grupo; bool fallida = false, llenaInformada = false;
 +        std::vector<std::weak_ptr<Textura>> imagenes; std::vector<std::weak_ptr<Sampler>> samplers;
 +        std::vector<const void*> duenoImagen, duenoSampler;
@@ -414,10 +423,11 @@ index a30c4cf..a76fb5f 100644
      impl->despertar.notify_one();
      return futuro;
  }
-@@ -402,6 +450,73 @@ void esperarGpuGlobal() { std::lock_guard lock(g_implMutex); if (g_esperarTodo)
+@@ -402,7 +450,78 @@ void esperarGpuGlobal() { std::lock_guard lock(g_implMutex); if (g_esperarTodo)
  uint64_t envioActual() { std::lock_guard lock(g_implMutex); return g_enviados ? g_enviados() : 0; }
  bool envioTerminado(uint64_t s) { std::lock_guard lock(g_implMutex); return !g_sondear || g_sondear(s); }
  void esperarEnvio(uint64_t s) { std::lock_guard lock(g_implMutex); if (g_esperarHasta) g_esperarHasta(s); }
+-void Contexto::ejecutar(const Paquete& paquete) {
 +// Twin Snakes Fase 17 (diagnostic): GPU cache invalidation (DkInvalidateFlags_*) at the start of every submission
 +// and/or before every draw, with a full barrier. 0 = off (default). cmd.begin() already drops the shader
 +// code/data/uniform and descriptor caches; nothing ever drops the GPU L2 for memory the CPU rewrote.
@@ -485,10 +495,15 @@ index a30c4cf..a76fb5f 100644
 +    return libre;
 +}
 +}
- void Contexto::ejecutar(const Paquete& paquete) {
++void Contexto::ejecutar(const Paquete& paquete) { ejecutarEn(paquete, nullptr); }
++void Contexto::ejecutar(Paquete&& paquete) { ejecutarEn(paquete, &paquete); }
++// propio != nullptr: the same packet, which the caller gives up. Moving the vector keeps the addresses `lecturas` points to.
++void Contexto::ejecutarEn(const Paquete& paquete, Paquete* propio) {
++    const bool conPresentar = bool(paquete.presentar);   // read after the packet may have been moved
      const auto t0Ejecutar=std::chrono::steady_clock::now();
      auto& i = *impl; std::lock_guard bloqueo(g_implMutex); auto& ranura = i.tomar(); auto& cmd = *ranura.cmd;
-@@ -413,6 +528,12 @@ void Contexto::ejecutar(const Paquete& paquete) {
+     // Submission resources remain in their slot until GPU completion.
+@@ -413,6 +532,12 @@ void Contexto::ejecutar(const Paquete& paquete) {
      const DkGpuAddr marca = i.marcas ? static_cast<Deko3DBuffer*>(i.marcas.get())->gpu + DkGpuAddr(&ranura - i.ranuras.data()) * Impl::kBytesMarcas : 0;
      ranura.etiquetas.clear();
      if (marca) { dkCmdBufReportCounter(static_cast<Deko3DCommandList&>(cmd).cmd, DkCounter_Timestamp, marca); g_marcaRanura = &ranura.etiquetas; g_marcaBase = marca; }
@@ -501,7 +516,7 @@ index a30c4cf..a76fb5f 100644
      for (const auto& operacion : paquete.operaciones) { std::visit([&](const auto& op) {
          using T = std::decay_t<decltype(op)>;
          if constexpr (std::is_same_v<T, Paso>) {
-@@ -446,6 +567,16 @@ void Contexto::ejecutar(const Paquete& paquete) {
+@@ -446,6 +571,16 @@ void Contexto::ejecutar(const Paquete& paquete) {
                  else if constexpr (std::is_same_v<C, Scissor>) {
                      auto r = recortar(c, w, h); cmd.setScissors(RenderRect(r.x, r.y, r.x + r.ancho, r.y + r.alto));
                  } else {
@@ -518,7 +533,7 @@ index a30c4cf..a76fb5f 100644
                      exigir(c.pipeline && c.pipeline->objeto && c.cantidad && c.instancias, "Draw has no pipeline or geometry");
                      exigir(c.pipeline->dispositivo == i.dispositivo && c.pipeline->colores == op.colores.size() &&
                          c.pipeline->muestras == base->descripcion.multisampling.sampleCount &&
-@@ -461,8 +592,26 @@ void Contexto::ejecutar(const Paquete& paquete) {
+@@ -461,8 +596,26 @@ void Contexto::ejecutar(const Paquete& paquete) {
                          if (uniforme) mascaraUbo |= 1u << b.slot; else mascaraSsbo |= 1u << b.slot;
                          exigir(uniforme ? Deko3DBindUniform(&cmd, b.slot, direccion, b.bytes) : Deko3DBindStorage(&cmd, b.slot, direccion, b.bytes), "Could not bind the buffer");
                      };
@@ -545,7 +560,7 @@ index a30c4cf..a76fb5f 100644
                      exigir((mascaraUbo & (c.pipeline->uniformes & 0x7fffu)) == (c.pipeline->uniformes & 0x7fffu) &&
                          (mascaraSsbo & c.pipeline->almacenamiento) == c.pipeline->almacenamiento, "Buffers read by the shader are missing");
                      exigir(c.bytesInmediatos <= 64 && !(c.bytesInmediatos & 3u), "Invalid immediate data");
-@@ -476,10 +625,81 @@ void Contexto::ejecutar(const Paquete& paquete) {
+@@ -476,10 +629,81 @@ void Contexto::ejecutar(const Paquete& paquete) {
                      static_cast<Deko3DCommandList&>(cmd).setBlendConstant(c.colorMezcla.data());
                      const uint32_t mascaraTex = c.pipeline->texturasVertice | c.pipeline->texturasFragmento;
                      if (mascaraTex) {
@@ -630,7 +645,7 @@ index a30c4cf..a76fb5f 100644
                          for (uint32_t k = 0; k < 8; ++k) if (mascaraTex & (1u << k)) {
                              const auto& m = c.texturas[k];
                              exigir(m.textura && m.sampler && m.sampler->dispositivo == i.dispositivo, "Texture/sampler missing or belongs to another device");
-@@ -489,18 +709,51 @@ void Contexto::ejecutar(const Paquete& paquete) {
+@@ -489,18 +713,51 @@ void Contexto::ejecutar(const Paquete& paquete) {
                              grupo->setSampler(8 + k, m.sampler->objeto.get());
                              handles[k] = dkMakeTextureHandle(k, k);
                          }
@@ -682,7 +697,7 @@ index a30c4cf..a76fb5f 100644
                  }
              }, comando);
          } else if constexpr (std::is_same_v<T, Copia> || std::is_same_v<T, Lectura>) {
-@@ -544,15 +797,24 @@ void Contexto::ejecutar(const Paquete& paquete) {
+@@ -544,15 +801,24 @@ void Contexto::ejecutar(const Paquete& paquete) {
      }
      uint32_t imagen = 0;
      if (paquete.presentar) {
@@ -708,7 +723,7 @@ index a30c4cf..a76fb5f 100644
              cmd.barriers(RenderBarrierStage::ALL, RenderTextureBarrier(destino, RenderTextureLayout::COPY_DEST));
              cmd.copyTexture(destino, t->objeto.get());
          } else {
-@@ -564,8 +826,8 @@ void Contexto::ejecutar(const Paquete& paquete) {
+@@ -564,8 +830,8 @@ void Contexto::ejecutar(const Paquete& paquete) {
              cmd.barriers(RenderBarrierStage::ALL, RenderTextureBarrier(destino, RenderTextureLayout::COPY_DEST));
              const uint64_t sw = t->descripcion.width, sh = t->descripcion.height;
              const bool ajustarAncho = uint64_t(ancho()) * sh <= uint64_t(alto()) * sw;
@@ -719,6 +734,24 @@ index a30c4cf..a76fb5f 100644
              auto& n = static_cast<Deko3DCommandList&>(cmd); n.flushBarriers();
              auto sv = static_cast<Deko3DTexture*>(t->objeto.get())->defaultView();
              auto dv = static_cast<Deko3DTexture*>(destino)->defaultView();
+@@ -579,7 +845,7 @@ void Contexto::ejecutar(const Paquete& paquete) {
+     const auto t0Enviar=std::chrono::steady_clock::now();
+     if (marca) dkCmdBufReportCounter(static_cast<Deko3DCommandList&>(cmd).cmd, DkCounter_Timestamp, marca + DkGpuAddr(1 + ranura.etiquetas.size()) * 16);
+     g_marcaRanura = nullptr;
+-    cmd.end(); i.cola->executeCommandLists(&cmd, ranura.valla.get()); ranura.pendiente = true; ranura.retenido = paquete;
++    cmd.end(); i.cola->executeCommandLists(&cmd, ranura.valla.get()); ranura.pendiente = true; if (propio) ranura.retenido = std::move(*propio); else ranura.retenido = paquete;
+     ranura.secuencia = ++i.enviados; ++i.enviosMedida; ++i.enviosPanel; i.anotarEnvioGpu(ranura);
+     if (!lecturas.empty()) {  // Readbacks need the result immediately.
+         { const auto t0 = std::chrono::steady_clock::now();
+@@ -591,7 +857,7 @@ void Contexto::ejecutar(const Paquete& paquete) {
+         i.terminados = std::max(i.terminados, ranura.secuencia);
+     }
+     lmnx::medidas::enviarNs.fetch_add(nsDesdeMedida(t0Enviar),std::memory_order_relaxed);
+-    if (paquete.presentar) {
++    if (conPresentar) {
+         const auto t0Presentar=std::chrono::steady_clock::now();
+         exigir(i.ventana->present(imagen, nullptr, 0), "Could not present");
+         i.presentadoGpu();
 diff --git a/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp b/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp
 index df1dbcf..0947cc3 100644
 --- a/LMNX-Deko3D/third_party/plume/plume_deko3d.cpp

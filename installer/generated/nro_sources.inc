@@ -229,6 +229,7 @@ void main()
     float py = cw - (cy * H.vp0.y + H.vp0.w * cw) * H.vp1.w;
     float pz = (cz * H.vp1.x + H.vp1.y * cw) * (1.0 / 16777215.0);
     if (cw > 0.0) pz = min(pz, cw);   /* far clamp as the CPU path (raster.c:3515); not behind the eye */
+    if (H.vp1.x > H.vp1.y && cw > 0.0 && cz + cw >= 0.0) pz = max(pz, 0.0);   /* FASE 203: depth slice, held at 0 as the CPU path; GX near plane kept */
     gl_Position = vec4(px, py, pz, cw);
     v_colour = a_c0;
     v_colour1 = a_c1;
@@ -645,6 +646,7 @@ void main()
     float py = cw - (cy * H.vp0.y + H.vp0.w * cw) * H.vp1.w;
     float pz = (cz * H.vp1.x + H.vp1.y * cw) * (1.0 / 16777215.0);
     if (cw > 0.0) pz = min(pz, cw);   /* far clamp as the CPU path (raster.c:3515); not behind the eye */
+    if (H.vp1.x > H.vp1.y && cw > 0.0 && cz + cw >= 0.0) pz = max(pz, 0.0);   /* FASE 203: depth slice, held at 0 as the CPU path; GX near plane kept */
     gl_Position = vec4(px, py, pz, cw);
     v_zw = vec3(pz, cw, cz + cw);
     v_q = vec4(1.0);

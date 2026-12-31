@@ -146,6 +146,8 @@ std::vector<Setting>& Settings() {
        "Press both sticks (L3 + R3) to capture the last frame and the performance numbers into log/capture. Live.", {}},
       {"vsync", "true", Store::kToml, nullptr, nullptr, false, "Present in step with the screen. Live.", {}},
       {"audio_mute", "false", Store::kToml, nullptr, nullptr, false, "Turns all sound off. Live.", {}},
+      {"update_check", "true", Store::kToml, nullptr, nullptr, false,
+       "At the start, with internet, looks for a new version in the port's GitHub releases and offers to install it. Next start.", {}},   // FASE 198
       // Fase 123: the ports' common clock rows (modelo-menu-port "CPU BOOST / GPU BOOST UP TO", LP3 game_menu.cpp). Live.
       {"mgs_gpu_boost_oficial", "true", Store::kToml, nullptr, nullptr, false,
        "Official GPU boost: the system's 460.8 MHz handheld GPU profile (apm). Handheld only. Live.", {}},
@@ -322,7 +324,9 @@ bool SaveConfig() {
   (void)mkdir(kGameDir, 0777);
   (void)mkdir(kConfigDir, 0777);
   bool ok = true;
-  if (FILE* f = std::fopen(kConfigPath, "w")) {
+  // FASE 201: written beside the file and swapped in, so closing the game in the middle keeps the settings of before.
+  const std::string tmp_path = std::string(kConfigPath) + ".tmp";
+  if (FILE* f = std::fopen(tmp_path.c_str(), "w")) {
     std::fprintf(f, "# MGSTTS.toml - port menu settings, written by SAVE AND CLOSE / SAVE TO CONFIG.\n");
     std::fprintf(f, "# Format of the standard port menu (modelo-menu-port/codigo/cvars.toml.exemplo).\n\n");
     for (const auto& s : Settings()) {
@@ -338,7 +342,10 @@ bool SaveConfig() {
       if (s.store != Store::kFile) continue;
       std::fprintf(f, "# %s = %s   (file %s present = %s)\n", s.name, s.value.c_str(), s.file, s.file_value);
     }
-    ok = std::fclose(f) == 0;
+    const bool wrote = !std::ferror(f);
+    ok = std::fclose(f) == 0 && wrote;
+    if (ok) { std::remove(kConfigPath); ok = std::rename(tmp_path.c_str(), kConfigPath) == 0; }
+    else std::remove(tmp_path.c_str());
   } else {
     ok = false;
   }
@@ -808,6 +815,7 @@ extern "C" __attribute__((weak)) void mgs_codec_window_set(int) {}   // Fase 125
 extern "C" void mgs_present_set_user_cap(unsigned fps);   // Fase 78: host/main.c, quick menu FPS LIMIT (0 = unlocked)
 extern "C" void mgs_gpu_set_upscaler(int mode, int sharp);   // Fase 120: gpu_deko.cpp
 extern "C" void mgs_clock_config(int cpu_mhz, int gpu_mhz, int official_gpu_boost, int ram1600);  // Fase 123: clock_nx.cpp
+extern "C" void mgs_update_note_present(void);   // FASE 198, mgs_update.cpp
 extern "C" void mgs_clock_note_present(void);   // Fase 43: clock_nx.cpp, on-demand CPU boost fed with the presented-frame interval
 
 // Index of the preset recorded in config/test_preset, or 0 when absent.
@@ -968,6 +976,9 @@ constexpr AdvancedOption kOptXfCpu = {"XF on CPU", "mgs_xf_cpu",
                                       "Transforms and lights vertices on the CPU instead of the vertex shader. Slower, only for tests.",
                                       kBoolean, true};
 constexpr AdvancedOption kOptMute = {"Mute audio", "audio_mute", "Turns all sound off."};
+constexpr AdvancedOption kOptUpdate = {"Auto update", "update_check",
+                                       "When the game is opened with internet, looks for a new version and asks before installing it.",
+                                       kBoolean, true};   // FASE 198
 constexpr AdvancedOption kOptDetails = {"Performance details", "mgs_detalhes_desempenho",
                                         "Shows under the FPS counter where each second goes: game code, GX on the CPU, waits, GPU submit and "
                                         "readback, present. The same numbers as the prof lines of the log."};
@@ -1083,7 +1094,7 @@ class PortMenu {
     }
     static const std::vector<Item> base[kTabCount] = {
         {{kPadPort, nullptr}, {kFpsLimit, nullptr}, {kFps, nullptr}, {kProfile, nullptr}, {kOption, &kOptMute},
-         {kOption, &kOptGpuOfficial}, {kOption, &kOptRam1600}, {kOption, &kOptCpuBoost}, {kOption, &kOptGpuBoost}},
+         {kOption, &kOptGpuOfficial}, {kOption, &kOptRam1600}, {kOption, &kOptCpuBoost}, {kOption, &kOptGpuBoost}, {kOption, &kOptUpdate}},
         controls,
         {{kOption, &kOptInRes}, {kOption, &kOptOutResTv}, {kOption, &kOptOutResPort}, {kOption, &kOptImageShape}, {kOption, &kOptUpscaler}, {kOption, &kOptSharpness},
          {kOption, &kOptMiniVideo}, {kOption, &kOptReflections}, {kOption, &kOptSlowMotion}, {kFog, nullptr}, {kIndirect, nullptr}, {kOption, &kOptVsync}, {kOption, &kOptXfCpu}, {kOption, &kOptGxGame}},
@@ -1720,6 +1731,7 @@ size_t s_present_count = 0;
 
 void NotePresent() {
   mgs_clock_note_present();
+  mgs_update_note_present();   // FASE 198: every presented image, with or without the overlay (the FPS counter is one)
   const uint64_t now = NowNs();
   s_last_game_present_ns.store(now);
   std::lock_guard<std::mutex> g(s_stat_mu);

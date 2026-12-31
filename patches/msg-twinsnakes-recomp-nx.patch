@@ -722,10 +722,25 @@ index ab98772..d0e05ac 100644
  # THE LAUNCHER'S SCREEN, when Dear ImGui has been fetched (tools/bootstrap.sh;
  # pinned in deps.lock). Without it the game still builds and starts straight
 diff --git a/host/ax_dsp.c b/host/ax_dsp.c
-index 7a73882..f04cdbf 100644
+index 7a73882..199208f 100644
 --- a/host/ax_dsp.c
 +++ b/host/ax_dsp.c
-@@ -323,6 +323,11 @@ static uint64_t s_head_n, s_head_sum;
+@@ -275,11 +275,9 @@ static void ax_compress(void* cpu, int32_t* l, int32_t* r, unsigned n)
+ 
+ static void wr16(void* cpu, uint32_t at, uint32_t v)
+ {
+-    uint32_t aligned = at & ~3u;
+-    uint32_t w = mgs_module_guest_read32(cpu, aligned);
+-    if (at & 2u) w = (w & 0xFFFF0000u) | (v & 0xFFFFu);
+-    else         w = (w & 0x0000FFFFu) | ((v & 0xFFFFu) << 16);
+-    mgs_module_guest_write32(cpu, aligned, w);
++    /* FASE 201: only these two bytes. Reading and rewriting the whole word put back the neighbour field (END_LO beside
++     * CURR_HI, DELTA beside VOLUME, RATIO_LO beside FRAC) as it was before a write of the game in between. */
++    mgs_module_guest_write16(cpu, at, v & 0xFFFFu);
+ }
+ 
+ /* A 32-bit field stored as two halfwords, which is how AX keeps every
+@@ -323,6 +321,11 @@ static uint64_t s_head_n, s_head_sum;
  static uint32_t s_head_min = 0xFFFFFFFFu, s_head_first;
  static uint64_t s_mixed_voices, s_adpcm_skipped, s_silent_reads;
  static uint64_t s_starved, s_nonzero_frames, s_adpcm_samples;
@@ -737,7 +752,7 @@ index 7a73882..f04cdbf 100644
  static uint64_t s_lpf_on, s_lpf_off;
  static uint32_t s_mctrl_key[8];
  static uint64_t s_mctrl_hits[8];
-@@ -379,6 +384,30 @@ static unsigned s_rewind_n;
+@@ -379,6 +382,30 @@ static unsigned s_rewind_n;
   * the resampler above must walk positions in order and never revisit one.
   * That is why the history below is a two-entry queue rather than random
   * access to the source. */
@@ -768,7 +783,7 @@ index 7a73882..f04cdbf 100644
  static int read_one(void* cpu, uint32_t pb, unsigned format,
                      uint32_t at, int* ok)
  {
-@@ -386,6 +415,7 @@ static int read_one(void* cpu, uint32_t pb, unsigned format,
+@@ -386,6 +413,7 @@ static int read_one(void* cpu, uint32_t pb, unsigned format,
          ++s_adpcm_samples;
          return adpcm_step(cpu, pb, at, ok);
      }
@@ -776,7 +791,7 @@ index 7a73882..f04cdbf 100644
      return sample_at(format, at, ok);
  }
  
-@@ -460,6 +490,12 @@ static int no_playon(void)
+@@ -460,6 +488,12 @@ static int no_playon(void)
   * A/B. */
  #define MIX_LEAD 8u
  static uint64_t s_mix_gated;
@@ -789,7 +804,7 @@ index 7a73882..f04cdbf 100644
  
  static pthread_t  s_ax_thread;
  static int        s_ax_thread_on;
-@@ -477,8 +513,213 @@ static uint64_t ax_now_ns(void)
+@@ -477,8 +511,213 @@ static uint64_t ax_now_ns(void)
      return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
  }
  
@@ -1003,7 +1018,7 @@ index 7a73882..f04cdbf 100644
      /* Roughly 120 ms of slack at 32 kHz. Deep enough that a slow frame on
       * the guest thread cannot be heard, shallow enough that a sound follows
       * its picture. */
-@@ -496,31 +737,79 @@ static void* ax_thread_main(void* arg)
+@@ -496,31 +735,79 @@ static void* ax_thread_main(void* arg)
       * which is the whole point of this thread - it is paced by a clock
       * that runs at 32 kHz whether or not anything is listening. */
      const int have_dev = mgs_audio_have_device();
@@ -1091,7 +1106,7 @@ index 7a73882..f04cdbf 100644
              uint64_t aid = mgs_interrupt_aid_raised();
              int gate = 0;
              static int ungated = -1;
-@@ -532,14 +821,19 @@ static void* ax_thread_main(void* arg)
+@@ -532,14 +819,19 @@ static void* ax_thread_main(void* arg)
                  if (!base_set) { base = mixed - aid; base_set = 1; }
                  /* Signed: the game may also be AHEAD of the mixer (a slow
                   * sound card), and that must never read as a huge lead. */
@@ -1114,7 +1129,7 @@ index 7a73882..f04cdbf 100644
                  ++mixed;
              }
              produced += AX_FRAME_SAMPLES;
-@@ -548,6 +842,42 @@ static void* ax_thread_main(void* arg)
+@@ -548,6 +840,42 @@ static void* ax_thread_main(void* arg)
              ts.tv_sec = 0; ts.tv_nsec = 1000000L;   /* 1 ms */
              nanosleep(&ts, NULL);
          }
@@ -1157,7 +1172,7 @@ index 7a73882..f04cdbf 100644
      }
      return NULL;
  }
-@@ -576,7 +906,48 @@ void mgs_ax_thread_stop(void)
+@@ -576,7 +904,48 @@ void mgs_ax_thread_stop(void)
      s_ax_thread_on = 0;
  }
  
@@ -1206,7 +1221,7 @@ index 7a73882..f04cdbf 100644
  void mgs_ax_dsp_frame(void* cpu)
  {
      uint32_t pb = base();
-@@ -634,6 +1005,7 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -634,6 +1003,7 @@ void mgs_ax_dsp_frame(void* cpu)
                  ++s_rewinds;
                  s_rewind_total += back;
                  if (back > s_rewind_max) s_rewind_max = back;
@@ -1214,7 +1229,7 @@ index 7a73882..f04cdbf 100644
                  if (s_rewind_n < 8u) {
                      s_rewind_samples[s_rewind_n++] = back;
                  }
-@@ -641,6 +1013,7 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -641,6 +1011,7 @@ void mgs_ax_dsp_frame(void* cpu)
          }
          end     = rd32pair(cpu, pb + PB_ADDR_END_HI);
          loop    = rd32pair(cpu, pb + PB_ADDR_LOOP_HI);
@@ -1222,7 +1237,7 @@ index 7a73882..f04cdbf 100644
          frac    = rd16(cpu, pb + PB_SRC_FRAC);
  
          /* AX's volumes are 15-bit, 0x7FFF being unity - which is what the
-@@ -738,8 +1111,18 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -738,8 +1109,18 @@ void mgs_ax_dsp_frame(void* cpu)
           *
           * A history further behind than one AX frame's worth of input is
           * from before a seek and is not worth walking; that re-seeds. */
@@ -1243,7 +1258,7 @@ index 7a73882..f04cdbf 100644
              hist0 = s_h0[i]; hist1 = s_h1[i]; hpos = s_hpos[i]; hvalid = 1;
          } else {
              ++s_reseeds;
-@@ -838,15 +1221,20 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -838,15 +1219,20 @@ void mgs_ax_dsp_frame(void* cpu)
                  hvalid = 1;
              }
              /* A history from before a jump is not a history. */
@@ -1267,7 +1282,7 @@ index 7a73882..f04cdbf 100644
                  if (!ok) { ++s_silent_reads; hist1 = 0; }
              }
  
-@@ -882,6 +1270,7 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -882,6 +1268,7 @@ void mgs_ax_dsp_frame(void* cpu)
                  long long pl = (long long)sv * (int)vol * (int)vl;
                  long long pr = (long long)sv * (int)vol * (int)vr;
                  acc_l[k] += (int32_t)((pl + (1LL << 29)) >> 30);
@@ -1275,7 +1290,7 @@ index 7a73882..f04cdbf 100644
                  acc_r[k] += (int32_t)((pr + (1LL << 29)) >> 30);
              }
  
-@@ -904,7 +1293,7 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -904,7 +1291,7 @@ void mgs_ax_dsp_frame(void* cpu)
               * position the game reads back is now the position the mixer
               * actually played from, not a number this file invented. */
              frac += ratio;
@@ -1284,7 +1299,7 @@ index 7a73882..f04cdbf 100644
              frac &= 0xFFFFu;
  
              if (end && curr > end) {
-@@ -927,8 +1316,19 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -927,8 +1314,19 @@ void mgs_ax_dsp_frame(void* cpu)
                   * is genuinely present: 253,816 held data against 3,287
                   * empty, so the refill is neither late nor misplaced. */
                  if (looping && loop <= end) {
@@ -1306,7 +1321,7 @@ index 7a73882..f04cdbf 100644
                      ++s_looped;
                  } else if (looping) {
                      int ok3;
-@@ -946,7 +1346,13 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -946,7 +1344,13 @@ void mgs_ax_dsp_frame(void* cpu)
                      }
                      int probe = (format == AX_FMT_ADPCM)
                                ? 1 : sample_at(format, loop, &ok3);
@@ -1321,7 +1336,7 @@ index 7a73882..f04cdbf 100644
                      if (probe_ok)
                          ++s_loop_has_data;
                      else
-@@ -1015,12 +1421,40 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -1015,12 +1419,40 @@ void mgs_ax_dsp_frame(void* cpu)
                           * carrying on from where the resampler actually got
                           * to is both correct and what the hardware does. */
                          uint32_t left = (uint32_t)(AX_FRAME_SAMPLES - k);
@@ -1364,7 +1379,7 @@ index 7a73882..f04cdbf 100644
                      /* AND STOP FOR THIS FRAME.
                       *
                       * `loop` is `end + 1` here - the console shows the same
-@@ -1066,6 +1500,7 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -1066,6 +1498,7 @@ void mgs_ax_dsp_frame(void* cpu)
          if (i < 64u) { s_left_curr[i] = curr; s_left_curr_valid[i] = 1u; }
      }
  
@@ -1372,7 +1387,7 @@ index 7a73882..f04cdbf 100644
      /* PUSHED EVEN WHEN SILENT. The device is the guest's pacing partner; a
       * gap in the stream is a gap in time, and dropping silent frames would
       * make the port sound correct while running wrong. */
-@@ -1178,7 +1613,7 @@ void mgs_ax_dsp_frame(void* cpu)
+@@ -1178,7 +1611,7 @@ void mgs_ax_dsp_frame(void* cpu)
          }
          if (master < 0) {
              const char* e = getenv("MGS_VOLUME");
@@ -1381,7 +1396,7 @@ index 7a73882..f04cdbf 100644
              if (pc < 0) pc = 0;
              if (pc > 200) pc = 200;
              master = (int32_t)((pc << 16) / 100);
-@@ -1272,7 +1707,7 @@ mixed:
+@@ -1272,7 +1705,7 @@ mixed:
          }
          if (wav) fwrite(out, sizeof(int16_t) * 2u, AX_FRAME_SAMPLES, wav);
      }
@@ -1598,7 +1613,7 @@ index 0000000..49c2b04
 +}
 +#endif
 diff --git a/host/display.c b/host/display.c
-index 80f82f1..4127211 100644
+index 80f82f1..ae1c7b4 100644
 --- a/host/display.c
 +++ b/host/display.c
 @@ -20,12 +20,18 @@
@@ -1644,7 +1659,7 @@ index 80f82f1..4127211 100644
  
  uint64_t mgs_display_recorded(void);
  uint64_t mgs_display_recorded(void) { return s_recorded; }
-@@ -236,65 +251,210 @@ static void copy_exec_cb(void* user, uint32_t cmd);
+@@ -236,65 +251,214 @@ static void copy_exec_cb(void* user, uint32_t cmd);
   *
   * The game's thread was doing all of the drawing: every byte it wrote to the
   * gather pipe was parsed, decoded, transformed, batched and submitted to the
@@ -1741,6 +1756,7 @@ index 80f82f1..4127211 100644
 +#endif
 +/* Worker-side accounting for the [gxw] line, written by the worker only. */
 +static uint64_t       s_gxw_busy_ns, s_gxw_bytes, s_gxw_wakes;
++extern uint64_t       mgs_gx_wakes_sent, mgs_gx_wakes_held;   /* FASE 201 */
 +/* Game-side waits (also in MGS_PROF_WAIT), written by the game thread only. */
 +static uint64_t       s_gxg_wait_ns, s_gxg_waits, s_gxg_drains;
 +/* Fase 33: for the "[pace] latch:" line and config/vi_hold_on_stall (main.c / module.c, guest thread): bytes the game
@@ -1812,6 +1828,9 @@ index 80f82f1..4127211 100644
 +static uint64_t s_fs_chunk_end;          /* ring position at the end of the chunk being parsed */
 +static unsigned s_fs_frames_seen;
 +static uint64_t s_fs_since_prims;        /* gx.skipped_prims at the last copy */
++static uint64_t s_held_noclear;   /* FASE 205 */
++uint64_t mgs_interrupt_aid_raised(void); uint64_t mgs_interrupt_aid_refused(void);
++uint64_t mgs_interrupt_aram_raised(void); uint64_t mgs_interrupt_aram_refused(void);
 +static uint64_t s_fs_skipped, s_fs_drawn, s_fs_held_xfb, s_fs_held_tex,
 +                s_fs_kept_tex, s_fs_aborted;
 +
@@ -1891,7 +1910,7 @@ index 80f82f1..4127211 100644
  typedef struct { uint64_t pos; uint32_t vi; } GxMark;
  #define GX_MARKS 64u
  static GxMark   s_marks[GX_MARKS];
-@@ -330,57 +490,269 @@ static int gx_marks_pending(void)
+@@ -330,94 +494,451 @@ static int gx_marks_pending(void)
      return __atomic_load_n(&s_marks_head, __ATOMIC_ACQUIRE) != s_marks_tail;
  }
  
@@ -1924,6 +1943,8 @@ index 80f82f1..4127211 100644
 +    long long now = gx_now_ns();
 +    if (!last) { last = now; return; }
 +    if (now - last < 5000000000ll) return;
++    fprintf(stderr, "[fase201] render wakes sent=%llu held=%llu (totals; held = 2 KB published without a wake)\n",
++            (unsigned long long)mgs_gx_wakes_sent, (unsigned long long)mgs_gx_wakes_held);
 +    fprintf(stderr, "[gxw] 5s busy=%llums bytes=%lluKiB wakes=%llu "
 +                    "backlog=%lluB guest-wait=%llums(n=%llu drains=%llu) "
 +                    "limit=%lluKiB ind-tris=%llu fog-tris=%llu\n",
@@ -2029,6 +2050,17 @@ index 80f82f1..4127211 100644
 +    }
 +    mgs_raster_xf_gpu_log();   /* Fase 27: one more [gxw] line, only with config/xf_gpu */
 +    mgs_raster_gpuv_log();     /* Fase 30g-1: [gpuv] lines, only with config/gpuv_prim */
++    {   /* FASE 205: held XFB copies (any reason) and audio interrupts refused, per 5 s */
++        static uint64_t q_hx, q_nc, q_ar, q_af, q_rr, q_rf;
++        const uint64_t ar = mgs_interrupt_aid_raised(), af = mgs_interrupt_aid_refused();
++        const uint64_t rr = mgs_interrupt_aram_raised(), rf = mgs_interrupt_aram_refused();
++        if (s_fs_held_xfb != q_hx || af != q_af || rf != q_rf)
++            fprintf(stderr, "[held] 5s xfb-held=%llu without-clear=%llu | irq aid delivered=%llu refused=%llu aram delivered=%llu refused=%llu\n",
++                    (unsigned long long)(s_fs_held_xfb - q_hx), (unsigned long long)(s_held_noclear - q_nc),
++                    (unsigned long long)(ar - q_ar), (unsigned long long)(af - q_af),
++                    (unsigned long long)(rr - q_rr), (unsigned long long)(rf - q_rf));
++        q_hx = s_fs_held_xfb; q_nc = s_held_noclear; q_ar = ar; q_af = af; q_rr = rr; q_rf = rf;
++    }
 +    if (s_fs_cfg > 0) {
 +        static uint64_t p_sk, p_dr, p_hx, p_ht, p_kt, p_ab, p_pr;
 +        fprintf(stderr, "[skip] 5s skipped=%llu drawn=%llu held-xfb-copies=%llu held-tex-copies=%llu "
@@ -2173,18 +2205,49 @@ index 80f82f1..4127211 100644
 +static unsigned s_gx_hold_syncs;
 +static void gx_publish_now(void);
  static void gx_publish(void)
-+{
+ {
 +    if (s_gx_hold) return;             /* Fase 65 */
 +    gx_publish_now();
 +}
++/* FASE 201: the pushes publish every 2 KB as before, but a sleeping render thread is only woken with 8 KB waiting for it
++ * (or at any of the points that call gx_publish: draw done, flush, waits, retrace). It was woken for every 2 KB: up to
++ * 50 thousand wakes per 5 s, 2-3 system calls each, on the game thread. config/wake_2kb = as before. */
++#define GX_WAKE_EVERY 8192u
++static uint64_t s_ring_woken;      /* game thread: head at the last wake (or at the last publish seen awake) */
++static int      s_wake_owed;       /* game thread: bytes were published to a sleeping render thread without a wake */
++static int      s_wake_2kb = -1;
++uint64_t        mgs_gx_wakes_sent, mgs_gx_wakes_held;
++static void gx_wake_render(void)
++{
++    ++mgs_gx_wakes_sent;
++    SDL_LockMutex(s_gx_mutex);
++    SDL_SignalCondition(s_gx_cond);
++    SDL_UnlockMutex(s_gx_mutex);
++    s_ring_woken = s_ring_head; s_wake_owed = 0;
++}
 +static void gx_publish_now(void)
- {
++{
++    if (!s_gx_thread || (s_ring_head == s_ring_published && !s_wake_owed)) return;
++    __atomic_store_n(&s_ring_published, s_ring_head, __ATOMIC_SEQ_CST);
++    if (__atomic_load_n(&s_ring_waiting, __ATOMIC_SEQ_CST)) gx_wake_render();
++    else { s_ring_woken = s_ring_head; s_wake_owed = 0; }
++}
++/* The push path: publish, wake only with enough behind. */
++static void gx_publish_quiet(void)
++{
++    if (s_gx_hold) return;             /* Fase 65 */
      if (!s_gx_thread || s_ring_head == s_ring_published) return;
++    if (s_wake_2kb < 0) { FILE* f = fopen("sdmc:/switch/MGSTTS/config/wake_2kb", "rb"); s_wake_2kb = f != NULL; if (f) fclose(f); }
      __atomic_store_n(&s_ring_published, s_ring_head, __ATOMIC_SEQ_CST);
-@@ -391,28 +763,136 @@ static void gx_publish(void)
-     }
- }
- 
+-    if (__atomic_load_n(&s_ring_waiting, __ATOMIC_SEQ_CST)) {
+-        SDL_LockMutex(s_gx_mutex);
+-        SDL_SignalCondition(s_gx_cond);
+-        SDL_UnlockMutex(s_gx_mutex);
++    if (!__atomic_load_n(&s_ring_waiting, __ATOMIC_SEQ_CST)) { s_ring_woken = s_ring_head; s_wake_owed = 0; return; }
++    if (s_wake_2kb || s_ring_head - s_ring_woken >= GX_WAKE_EVERY) gx_wake_render();
++    else { s_wake_owed = 1; ++mgs_gx_wakes_held; }
++}
++
 +/* Game thread: sleep until the render thread's tail reaches `target`.
 + * Publishes first, so the bytes it waits for are visible. */
 +static void gx_wait_tail_kind(uint64_t target, uint64_t* kind_ns)
@@ -2211,7 +2274,7 @@ index 80f82f1..4127211 100644
 +        uint64_t d = (uint64_t)(gx_now_ns() - t0);
 +        __atomic_add_fetch(&s_gxg_wait_ns, d, __ATOMIC_RELAXED);
 +        if (kind_ns) __atomic_add_fetch(kind_ns, d, __ATOMIC_RELAXED);
-+    }
+     }
 +    __atomic_add_fetch(&s_gxg_waits, 1u, __ATOMIC_RELAXED);
 +}
 +#define gx_wait_tail(target) gx_wait_tail_kind((target), &s_gxg_flip_ns)
@@ -2238,8 +2301,8 @@ index 80f82f1..4127211 100644
 +    if (lim < 4096u) lim = 4096u;
 +    if (lim > GX_RING_SIZE / 2u) lim = GX_RING_SIZE / 2u;
 +    return lim;
-+}
-+
+ }
+ 
  static int gx_async_start(void)
  {
 +    SDL_PropertiesID props;
@@ -2327,7 +2390,13 @@ index 80f82f1..4127211 100644
      for (i = 0; i < size; ++i)
          s_ring[(s_ring_head + i) & GX_RING_MASK] =
              (uint8_t)(value >> (8u * (size - 1u - i)));
-@@ -425,14 +905,68 @@ static void gx_push(uint32_t value, unsigned size)
+     s_ring_head += size;
+-    if (s_ring_head - s_ring_published >= GX_PUBLISH_EVERY) gx_publish();
++    if (s_ring_head - s_ring_published >= GX_PUBLISH_EVERY) gx_publish_quiet();
+ }
+ 
+ /* Publish, without waiting. At the points the game may be about to wait on
+@@ -425,14 +946,68 @@ static void gx_push(uint32_t value, unsigned size)
  void mgs_display_gx_flush(void);
  void mgs_display_gx_flush(void) { gx_publish(); }
  
@@ -2359,9 +2428,7 @@ index 80f82f1..4127211 100644
 +{
 +    if (!s_gx_thread || gx_on_worker() || !s_runahead) return 0;
 +    ++s_gxg_drains;
-     gx_publish();
--    while (__atomic_load_n(&s_ring_tail, __ATOMIC_ACQUIRE) != s_ring_head)
--        cpu_relax();
++    gx_publish();
 +    /* At most one frame in flight: the previous flip must have been parsed. */
 +    gx_wait_tail(s_flip_pos);
 +    s_flip_pos = s_ring_head;
@@ -2395,12 +2462,14 @@ index 80f82f1..4127211 100644
 +int mgs_display_gx_flip_ready(void)
 +{
 +    if (!s_gx_thread || !s_runahead) return 1;
-+    gx_publish();
+     gx_publish();
+-    while (__atomic_load_n(&s_ring_tail, __ATOMIC_ACQUIRE) != s_ring_head)
+-        cpu_relax();
 +    return __atomic_load_n(&s_ring_tail, __ATOMIC_ACQUIRE) >= s_flip_pos;
  }
  
  /* Game thread, at retrace: publish, and leave a mark for the render thread
-@@ -448,8 +982,6 @@ int mgs_display_gx_retrace(uint32_t vi, void (*on_retrace)(uint32_t vi))
+@@ -448,8 +1023,6 @@ int mgs_display_gx_retrace(uint32_t vi, void (*on_retrace)(uint32_t vi))
      gx_publish();
      h = s_marks_head;
      if (h - __atomic_load_n(&s_marks_tail, __ATOMIC_ACQUIRE) >= GX_MARKS) {
@@ -2409,7 +2478,7 @@ index 80f82f1..4127211 100644
          ++s_marks_dropped;
          return 1;
      }
-@@ -477,19 +1009,437 @@ void mgs_display_gx_stop(void)
+@@ -477,19 +1050,437 @@ void mgs_display_gx_stop(void)
      SDL_UnlockMutex(s_gx_mutex);
      SDL_WaitThread(s_gx_thread, NULL);
      s_gx_thread = NULL;
@@ -2849,7 +2918,7 @@ index 80f82f1..4127211 100644
  
      /* RECORDING A DISPLAY LIST IS NOT DRAWING.
       *
-@@ -513,20 +1463,26 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
+@@ -513,20 +1504,26 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
          uint32_t end = mgs_mmio_cpu_fifo_end(mmio);
          uint32_t base = mgs_mmio_cpu_fifo_base(mmio);
  
@@ -2885,7 +2954,7 @@ index 80f82f1..4127211 100644
      /* DRAWING LEAVES THE WRITE POINTER ALONE, and that is deliberate.
       *
       * On hardware both pointers move: the pipe advances the write pointer
-@@ -548,7 +1504,98 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
+@@ -548,7 +1545,16 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
       * one mechanism found for that - the mixer outrunning the game - is now
       * bounded in host/ax_dsp.c, and eight runs since have not reproduced
       * it. MGS_GX_SYNC=1 parses on the game's thread, as before. */
@@ -2900,13 +2969,15 @@ index 80f82f1..4127211 100644
 +            fprintf(stderr, "[gx] inline GX on the game's thread "
 +                            "(MGS_GX_SYNC / config/gx_inline)\n");
 +    }
-+    if (s_gx_async && !s_gx_thread && !s_ring_stop) {
-+        if (!gx_async_start()) {
-+            fprintf(stderr, "[gx] no render thread (%s); parsing inline\n",
-+                    SDL_GetError());
-+            s_gx_async = 0;
-+        }
-+    }
+     if (s_gx_async && !s_gx_thread && !s_ring_stop) {
+         if (!gx_async_start()) {
+             fprintf(stderr, "[gx] no render thread (%s); parsing inline\n",
+@@ -556,8 +1562,110 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
+             s_gx_async = 0;
+         }
+     }
+-    if (s_gx_thread) { gx_push(value, size); return; }
+-    mgs_gx_write(&s_gx, value, size);
 +    /* A command that reaches here FROM the parser (nothing is known to, but
 +     * the old depth guard below allowed for it) must not be queued behind
 +     * itself: run it where it is. */
@@ -2982,15 +3053,13 @@ index 80f82f1..4127211 100644
 +            fprintf(stderr, "[gx] inline GX on the replay thread "
 +                            "(MGS_GX_SYNC / config/gx_inline)\n");
 +    }
-     if (s_gx_async && !s_gx_thread && !s_ring_stop) {
-         if (!gx_async_start()) {
-             fprintf(stderr, "[gx] no render thread (%s); parsing inline\n",
-@@ -556,8 +1603,28 @@ static void fifo_sink(void* user, uint32_t value, unsigned size)
-             s_gx_async = 0;
-         }
-     }
--    if (s_gx_thread) { gx_push(value, size); return; }
--    mgs_gx_write(&s_gx, value, size);
++    if (s_gx_async && !s_gx_thread && !s_ring_stop) {
++        if (!gx_async_start()) {
++            fprintf(stderr, "[gx] no render thread (%s); parsing inline\n",
++                    SDL_GetError());
++            s_gx_async = 0;
++        }
++    }
 +    if (!s_gx_thread) {
 +        while (n && !mgs_module_interrupted) {
 +            uint32_t take = n > GX_CHUNK_MAX ? GX_CHUNK_MAX : n;
@@ -3011,12 +3080,12 @@ index 80f82f1..4127211 100644
 +        memcpy(s_ring + off, data, take);
 +        s_ring_head += take;
 +        data += take; n -= take;
-+        gx_publish();
++        gx_publish_quiet();   /* FASE 201 */
 +    }
  }
  
  /* HOW MANY MOVIE FRAMES HAVE BEEN DECODED.
-@@ -580,6 +1647,7 @@ static unsigned movie_frames(void)
+@@ -580,6 +1688,7 @@ static unsigned movie_frames(void)
  /* The run loop's interrupt flag, read from inside the rasteriser. */
  static int raster_abandon(void) { return mgs_module_interrupted != 0; }
  
@@ -3024,7 +3093,7 @@ index 80f82f1..4127211 100644
  void mgs_display_init(GuestMemory* mem);
  void mgs_display_init(GuestMemory* mem)
  {
-@@ -604,6 +1672,15 @@ void mgs_display_init(GuestMemory* mem)
+@@ -604,6 +1713,15 @@ void mgs_display_init(GuestMemory* mem)
      s_gx.abandon = raster_abandon;
      s_gx.triangle = mgs_raster_triangle;
      s_gx.user = &s_raster;
@@ -3040,7 +3109,7 @@ index 80f82f1..4127211 100644
      /* THE GPU FLAG IS SET HERE, AT THE END OF INIT, and not by the caller.
       *
       * mgs_raster_init zeroes the whole structure, so a host that turned the
-@@ -612,8 +1689,43 @@ void mgs_display_init(GuestMemory* mem)
+@@ -612,8 +1730,43 @@ void mgs_display_init(GuestMemory* mem)
       * commits (F287b). Setting it where nothing can run after it removes
       * the ordering question rather than documenting it. */
      s_raster.gpu = mgs_gpu_ready();
@@ -3084,7 +3153,7 @@ index 80f82f1..4127211 100644
  }
  
  /* The fullest frame seen so far, and where to write it. See MGS_SAVE_BEST. */
-@@ -691,6 +1803,61 @@ void mgs_display_set_best_path(const char* p) { s_best_path = p; }
+@@ -691,6 +1844,61 @@ void mgs_display_set_best_path(const char* p) { s_best_path = p; }
   * diagnostics that inspect a copy's bytes all keep the readback path.
   * MGS_RTT_READBACK=1 forces it everywhere, for an A/B. */
  static uint64_t s_rtt_fallbacks;
@@ -3146,7 +3215,7 @@ index 80f82f1..4127211 100644
  static int rtt_on_gpu(uint32_t cmd)
  {
      static int off = -1;
-@@ -698,13 +1865,997 @@ static int rtt_on_gpu(uint32_t cmd)
+@@ -698,13 +1906,997 @@ static int rtt_on_gpu(uint32_t cmd)
          off = getenv("MGS_RTT_READBACK") != NULL ||
                getenv("MGS_NO_RTT") != NULL ||
                getenv("MGS_TRACE_COPYSRC") != NULL ||
@@ -4147,7 +4216,7 @@ index 80f82f1..4127211 100644
      /* BRING THE GPU'S WORK BACK BEFORE ANYTHING LOOKS AT THE BUFFER.
       *
       * Every diagnostic below, the copy to a texture, the copy to the
-@@ -939,6 +3090,9 @@ no_readback:
+@@ -939,6 +3131,9 @@ no_readback:
           * cannot. What is left is a limit on how often we PRESENT, and that
           * belongs on the presentation side where skipping a draw costs
           * nothing - see frame_pump in host/main.c. Nothing sleeps here. */
@@ -4157,7 +4226,7 @@ index 80f82f1..4127211 100644
          if ((cmd & COPY_TO_XFB) && s_fps_cap) {
              struct timespec now;
              long long period = 1000000000ll / (long long)s_fps_cap;
-@@ -959,7 +3113,9 @@ no_readback:
+@@ -959,7 +3154,9 @@ no_readback:
               * the picture being purple, and a frame number is what turns a
               * colour fault into a first occurrence. */
              unsigned long sum_r = 0, sum_g = 0, sum_b = 0;
@@ -4168,7 +4237,7 @@ index 80f82f1..4127211 100644
                  unsigned xx;
                  for (xx = 1u; xx < copy_w && xx < MGS_EFB_WIDTH; xx += 4u) {
                      uint32_t a = s_efb.pixels[yy * MGS_EFB_WIDTH + xx - 1u];
-@@ -1116,6 +3272,17 @@ no_readback:
+@@ -1116,6 +3313,41 @@ no_readback:
               * area, not the origin. */
              if (cmd & COPY_TO_XFB) {
                  long long tc = s_frame_timing ? frame_now_ns() : 0ll;
@@ -4178,6 +4247,30 @@ index 80f82f1..4127211 100644
 +                     * copy and no presentation; the clear still reaches the
 +                     * GPU's target, exactly as below. */
 +                    ++s_fs_held_xfb;
++                    /* FASE 205 (review item 14): a held copy is still the end of a
++                     * frame. The branch used to skip the per-frame texel re-check,
++                     * the frame accounting and the depth reset, so the next picture
++                     * was depth-tested against the held one whenever the copy came
++                     * without a clear. config/held_old = before. */
++                    {
++                        static int old = -1;
++                        if (old < 0) {
++                            old = 0;
++#ifdef __SWITCH__
++                            { FILE* f = fopen("sdmc:/switch/MGSTTS/config/held_old", "rb"); if (f) { fclose(f); old = 1; } }
++#endif
++                            fprintf(stderr, "[held] FASE 205 frame boundary on held XFB copies: %s (config/held_old = before)\n", old ? "off" : "ON");
++                        }
++                        if (!(cmd & COPY_CLEAR)) ++s_held_noclear;
++                        if (!old) {
++                            mgs_tex_new_frame();
++                            mgs_raster_frame_boundary();
++                            if (depth_frame_clear() && mgs_gpu_ready())
++                                mgs_gpu_clear_rect(0u, 0u, MGS_EFB_WIDTH, MGS_EFB_HEIGHT, 0u,
++                                                   mgs_bp_get(&s_gx.bp, BP_COPY_CLEAR_Z),
++                                                   0, 0, 1);
++                        }
++                    }
 +                    if (mgs_gpu_ready())
 +                        mgs_gpu_begin_frame(s_efb.clear_argb,
 +                                            (cmd & COPY_CLEAR) != 0);
@@ -4186,7 +4279,7 @@ index 80f82f1..4127211 100644
                  /* The geometry presentation must use. See efb.h: taking it
                   * from the LAST copy of any kind reads the framebuffer with
                   * a render-to-texture pass's stride. */
-@@ -1124,9 +3291,13 @@ no_readback:
+@@ -1124,9 +3356,13 @@ no_readback:
                  s_efb.xfb_h = copy_h;
                  mgs_gx_order_note('F');
                  if (cmd & COPY_CLEAR) mgs_gx_order_note('C');
@@ -4202,7 +4295,7 @@ index 80f82f1..4127211 100644
                  {   /* Fields since the previous drawn frame. */
                      uint64_t now_f = mgs_mmio_field_count(mgs_host_mmio());
                      uint64_t d = now_f - s_fields_at_frame;
-@@ -1223,13 +3394,46 @@ no_readback:
+@@ -1223,13 +3459,46 @@ no_readback:
                   * does that once the picture is in memory. See
                   * mgs_module_snapshot_copy and F319. */
                  mgs_module_snapshot_copy();
@@ -4252,7 +4345,7 @@ index 80f82f1..4127211 100644
              } else if (!getenv("MGS_NO_RTT")) {
                  /* A TEXTURE COPY, BUT NOT OVER THE SCREEN.
                   *
-@@ -1279,19 +3483,86 @@ no_readback:
+@@ -1279,19 +3548,86 @@ no_readback:
                      }
                  }
                  mgs_gx_order_note('T');
@@ -4345,7 +4438,7 @@ index 80f82f1..4127211 100644
                      } else {
                          /* Could not: fall back to the readback path, which
                           * needs the pixels this copy skipped fetching. */
-@@ -1308,19 +3579,34 @@ no_readback:
+@@ -1308,19 +3644,34 @@ no_readback:
                  mgs_efb_copy_tex(&s_efb, s_mem, tl & 0x3FFu,
                                   (tl >> 10) & 0x3FFu,
                                   copy_w, copy_h, copy_tex_format(cmd));
@@ -4382,7 +4475,7 @@ index 80f82f1..4127211 100644
                                             (int)((zm >> 4) & 1u));
                          ++s_rtt_gpu_clears;
                      }
-@@ -1332,15 +3618,21 @@ no_readback:
+@@ -1332,15 +3683,21 @@ no_readback:
           * would have the next frame's geometry tested against the last
           * frame's depths, which hides whatever is behind where something
           * used to be. */
@@ -4405,7 +4498,7 @@ index 80f82f1..4127211 100644
  }
  
  /* Drain anything still pending. With the callback installed nothing should
-@@ -1355,7 +3647,11 @@ void mgs_display_service(MgsMmio* mmio, GuestMemory* mem, unsigned height)
+@@ -1355,7 +3712,11 @@ void mgs_display_service(MgsMmio* mmio, GuestMemory* mem, unsigned height)
      (void)mem;
      (void)height;
  
@@ -4418,7 +4511,7 @@ index 80f82f1..4127211 100644
  }
  
  /* Write the last presented frame out as a portable pixmap.
-@@ -1458,6 +3754,12 @@ int mgs_display_take_draw_done(void)
+@@ -1458,6 +3819,12 @@ int mgs_display_take_draw_done(void)
      return mgs_gx_take_draw_done(&s_gx);
  }
  
@@ -4431,7 +4524,7 @@ index 80f82f1..4127211 100644
  void mgs_display_put_draw_done(void);
  void mgs_display_put_draw_done(void)
  {
-@@ -1473,7 +3775,8 @@ int mgs_display_present(MgsMmio* mmio, const GuestMemory* mem);
+@@ -1473,7 +3840,8 @@ int mgs_display_present(MgsMmio* mmio, const GuestMemory* mem);
  int mgs_display_present(MgsMmio* mmio, const GuestMemory* mem)
  {
      static uint32_t scratch[MGS_EFB_WIDTH * MGS_EFB_HEIGHT];
@@ -4441,7 +4534,7 @@ index 80f82f1..4127211 100644
      uint32_t* fb = mgs_video_framebuffer();
      /* THE LAST FRAMEBUFFER COPY'S geometry, not the last copy's. */
      unsigned w = s_efb.xfb_w ? s_efb.xfb_w : s_efb.copy_width;
-@@ -1506,6 +3809,47 @@ int mgs_display_present(MgsMmio* mmio, const GuestMemory* mem)
+@@ -1506,6 +3874,47 @@ int mgs_display_present(MgsMmio* mmio, const GuestMemory* mem)
  
      if (!xfb || !fb || !w || !h) return 0;
  
@@ -4489,7 +4582,7 @@ index 80f82f1..4127211 100644
      /* PRESENT WHEN THE PICTURE CHANGES, NOT WHEN THE CLOCK TICKS.
       *
       * The video interface flips its address every field, so keying
-@@ -1600,3 +3944,25 @@ int mgs_display_present(MgsMmio* mmio, const GuestMemory* mem)
+@@ -1600,3 +4009,25 @@ int mgs_display_present(MgsMmio* mmio, const GuestMemory* mem)
      ++s_presented;
      return 1;
  }
@@ -4798,10 +4891,10 @@ index 0000000..0f05a4e
 +#endif
 diff --git a/host/hle_native.c b/host/hle_native.c
 new file mode 100644
-index 0000000..5fbf82e
+index 0000000..154004c
 --- /dev/null
 +++ b/host/hle_native.c
-@@ -0,0 +1,5249 @@
+@@ -0,0 +1,5317 @@
 +/* NATIVE HOT LEAVES FOR THE LLVM BUILD (22/11/2026, Fase 4a).
 + *
 + * The console profile of phase 3c ([hot-guest]) put the game thread at 100%
@@ -8604,11 +8697,29 @@ index 0000000..5fbf82e
 + * Now the old one is ended first: OSCancelThread, then the game's own close (80052DB0) for every stream left in state A
 + * (stop asked, answer never came), then busy = 0. */
 +int mgs_call_guest1(void* c, uint32_t address, uint32_t arg);
++int mgs_call_guest2(void* c, uint32_t address, uint32_t arg0, uint32_t arg1);
 +void mgs_ax_set_curr(void* cpu, unsigned voice, uint32_t addr);
++/* FASE 202 (diagnostic of Return to title): the sound heap of the game. List from [8027B4C0]; a block = next +4, size +12,
++ * tag +16 (1 = free, 3 = the end; 80055AB4 picks the smallest free block that fits, 80055B08 answers 0 with none). If the
++ * decoder ended by the port never gives its memory back, the free total falls at every return to the title. */
++static void snd_heap_line(CPUState* c)
++{
++    const u8* h = hp(c, 0x8027B4C0u, 4); u32 a = h ? be32(h) : 0u; unsigned n = 0, nfree = 0, tag2 = 0; u32 freeb = 0, big = 0, used = 0;
++    while (a && n < 4096u) {
++        const u8* b = hp(c, a, 20); u32 tag, size;
++        if (!b) break;
++        tag = be32(b + 16); size = be32(b + 12);
++        if (tag == 3u) break;
++        if (tag == 1u) { ++nfree; freeb += size; if (size > big) big = size; } else { used += size; if (tag == 2u) ++tag2; }
++        a = be32(b + 4); ++n;
++    }
++    fprintf(stderr, " | sound heap: %u blocks, free %u in %u (largest %u), used %u, tag2 %u", n, (unsigned)freeb, nfree, (unsigned)big, (unsigned)used, tag2);
++}
 +static void stream_line(CPUState* c, const char* what)
 +{
 +    unsigned i; const u8* q = hp(c, 0x8027D958u, 4);
 +    fprintf(stderr, "[stream] %s: turn %u busy=%X", what, s_sw_n, q ? be32(q) : 0u);
++    snd_heap_line(c);
 +    for (i = 0; i < 8u; ++i) {
 +        const u8 *s = hp(c, 0x8021A070u + 268u * i, 268), *f;
 +        if (!s || !be32(s + 220)) continue;
@@ -8837,8 +8948,9 @@ index 0000000..5fbf82e
 + * daemon, +32 = 1 while a stage runs, +36 = load countdown), one per pass, on the game thread and only between loads. */
 +static volatile int s_title_req;       /* 0 none, 1 asked, 2 first half done */
 +static unsigned s_title_wait;
++static unsigned s_title_stop;     /* FASE 204: passes spent waiting for the game to stop the cutscene sound */
 +void mgs_return_to_title(void);
-+void mgs_return_to_title(void) { s_title_wait = 0u; s_title_req = 1; fprintf(stderr, "[title] return to title asked in the menu\n"); }
++void mgs_return_to_title(void) { s_title_wait = 0u; s_title_stop = 0u; s_title_req = 1; fprintf(stderr, "[title] return to title asked in the menu\n"); }
 +void func_7F017E24_budget(CPUState*, void*, uint64_t);
 +void func_7F017F3C_budget(CPUState*, void*, uint64_t);
 +/* FASE 178: + pressed a moment before - opens the codec under the menu (pause mask 0x8056DBB8 = 1). Leaving like that kept the
@@ -8876,6 +8988,7 @@ index 0000000..5fbf82e
 +             * already wiped and the game jumped to 0. End the decoder before leaving. */
 +            const u8* t = hp(c, 0x8027B640u, 720); const u8* q = hp(c, 0x8027D958u, 4);
 +            const unsigned st = t ? (unsigned)((t[712] << 8) | t[713]) : 0u;
++            stream_line(c, "return to title asked");   /* FASE 202: the heap at every return, clean-up or not */
 +            if (q && be32(q) && st && st != 8u) {
 +                unsigned char r[sizeof c->gpr]; memcpy(r, c->gpr, sizeof r);
 +                stream_line(c, "leaving for the title with the decoder alive"); stream_clean(c); stream_line(c, "after the clean-up");
@@ -8897,6 +9010,40 @@ index 0000000..5fbf82e
 +    if (be32(a + 32) != 1u || be32(a + 36) != 0u || be32(ld) != 0u || (be32(ps) & 2u)) {   /* loading or paused: wait */
 +        if (++s_title_wait > 1500u) { fprintf(stderr, "[title] gave up: state=%u count=%u load=%X pause=%X\n", be32(a + 32), be32(a + 36), be32(ld), be32(ps)); s_title_req = 0; }
 +        return 0;
++    }
++    {   /* FASE 204: test of the 202: leaving in the middle of a cutscene, the port ended the decoder thread and closed nothing (the
++         * streams were in state 9, not 10): 457 blocks of the sound heap stayed taken and the next cutscene stopped without sound.
++         * Ask the game itself to stop every live stream (80052E84, what its own stop-by-handle does) and go on running passes until
++         * the decoder is idle and the streams are over; close the finished ones as the game's manager does (80052DB0 frees the
++         * decoder's blocks). Only if that takes more than 3 s does the old way (ending the thread) run. config/title_old_stop = before. */
++        static int old = -1;
++        const u8* t = hp(c, 0x8027B640u, 720); const u8* q = hp(c, 0x8027D958u, 4);
++        const unsigned st = t ? (unsigned)((t[712] << 8) | t[713]) : 0u;
++        if (old < 0) { FILE* f = fopen("sdmc:/switch/MGSTTS/config/title_old_stop", "rb"); old = f != NULL; if (f) fclose(f); }
++        if (!old && (s_title_stop || (q && be32(q) && st && st != 8u)) && s_title_stop < 150u) {
++            unsigned char r[sizeof c->gpr]; const u64 lr = c->lr, pc = c->pc; unsigned i, live = 0u; int ok = 1;
++            memcpy(r, c->gpr, sizeof r);
++            if (!s_title_stop) stream_line(c, "return to title: asking the game to stop the cutscene sound");
++            ok &= mgs_call_guest1(c, 0x80022FF4u, 0u);   /* scheduler held, as stream_clean */
++            for (i = 0; i < 8u; ++i) {
++                const u32 sa = 0x8021A070u + 268u * i; const u8* s = hp(c, sa, 268); u32 v;
++                if (!s) continue;
++                v = be32(s + 220);
++                if (!s_title_stop && v && v != 10u && v != 11u && !(be32(s + 224) & 0x10u)) ok &= mgs_call_guest2(c, 0x80052E84u, sa, 1u);
++                if (v == 10u && (!be32(s + 32) || (be32(s + 224) & 8u))) ok &= mgs_call_guest1(c, 0x80052DB0u, sa);
++                s = hp(c, sa, 268); if (s && be32(s + 220) && be32(s + 220) != 10u) live = 1u;   /* a finished one the game still holds is the game's to close */
++            }
++            ok &= mgs_call_guest1(c, 0x80023034u, 0u);
++            memcpy(c->gpr, r, sizeof r); c->lr = lr; c->pc = pc;
++            q = hp(c, 0x8027D958u, 4);
++            ++s_title_stop;
++            if (live || (q && be32(q))) {
++                if (s_title_stop == 150u) stream_line(c, "return to title: the sound did not stop in 3 s (ok flag in the next line)"), fprintf(stderr, "[title] stop calls ok=%d\n", ok);
++                return 0;
++            }
++            fprintf(stderr, "[title] cutscene sound stopped by the game in %u passes (ok=%d)\n", s_title_stop, ok);
++            stream_line(c, "return to title: after the stop");
++        }
 +    }
 +    s_title_req = 2;
 +    s_title_unpause = 60u; title_unpause_step(c);
@@ -9748,6 +9895,20 @@ index 0000000..5fbf82e
 +    return 1;
 +}
 +typedef void (*RotReal)(CPUState*, void*, uint64_t);
++/* FASE 197: an angle of about 1e-24 (or a denormal) gives a tiny value on one side and 0 on the other. The byte compare
++ * called that a difference and turned the native rotations off for the rest of the session. Only a real difference counts. */
++static int rot_close(const u8* a, const u8* b, u32 n)
++{
++    u32 i;
++    for (i = 0; i < n; i += 4u) {
++        const u32 x = be32(a + i), y = be32(b + i);
++        float p, q;
++        if (x == y) continue;
++        memcpy(&p, &x, 4); memcpy(&q, &y, 4);
++        if (!(fabsf(p - q) <= 1e-18f)) return 0;   /* also refuses NaN */
++    }
++    return 1;
++}
 +/* 1 = done (or checked: the original has run), 0 = the caller runs the original */
 +static int rt_turn(CPUState* c, void* chain, uint64_t ctl, int which, RotReal real)
 +{
@@ -9781,7 +9942,7 @@ index 0000000..5fbf82e
 +        dolrecomp_slice_cycles = sc; dolrecomp_slice_steps = ss; dolrecomp_ret_tail_on = rt;
 +        s_rot_in_check = 0;
 +        if ((u32)c->pc != lr0 || (u32)c->gpr[1] != sp0) { ++s_rot_skip; return 1; }
-+        if (memcmp(mine, o, n)) {
++        if (memcmp(mine, o, n) && !rot_close(mine, o, n)) {
 +            ++s_rot_bad; s_rot_cfg = 0;
 +            fprintf(stderr, "[hle] rotation MISMATCH kind=%d angle=%.17g native %08X %08X original %08X %08X: native off\n",
 +                    which, ang, be32(mine), be32(mine + 4), be32(o), be32(o + 4));
@@ -12253,10 +12414,10 @@ index f28dfa2..791e585 100644
          return 1;
 diff --git a/host/logic2x.c b/host/logic2x.c
 new file mode 100644
-index 0000000..579f287
+index 0000000..cb93934
 --- /dev/null
 +++ b/host/logic2x.c
-@@ -0,0 +1,1572 @@
+@@ -0,0 +1,1579 @@
 +/* Fase 51: per-actor cost of the game's actor system and "logic 2x, draw 1x".
 + *
 + * The engine (Konami GV, as in MGS1/MGS2) runs every game tick as
@@ -12388,6 +12549,13 @@ index 0000000..579f287
 +int mgs_call_guest1(void* c, uint32_t address, uint32_t arg)
 +{
 +    return s_mod ? mgs_module_call_guest(s_mod, c, address, &arg, 1u, 50000000ull) : 0;
++}
++/* FASE 204: the same with two arguments. */
++int mgs_call_guest2(void* c, uint32_t address, uint32_t arg0, uint32_t arg1);
++int mgs_call_guest2(void* c, uint32_t address, uint32_t arg0, uint32_t arg1)
++{
++    uint32_t a[2]; a[0] = arg0; a[1] = arg1;
++    return s_mod ? mgs_module_call_guest(s_mod, c, address, a, 2u, 50000000ull) : 0;
 +}
 +
 +/* hle_native.c pg_frame_body: cnt = fields the last tick took, iv = this frame's interval, gi = the game's,
@@ -13830,7 +13998,7 @@ index 0000000..579f287
 +    __real_func_8004E74C_budget(c, chain, ctl);
 +}
 diff --git a/host/main.c b/host/main.c
-index 1986ad3..7b2133c 100644
+index 1986ad3..fc3bf9f 100644
 --- a/host/main.c
 +++ b/host/main.c
 @@ -6,6 +6,10 @@
@@ -13860,7 +14028,7 @@ index 1986ad3..7b2133c 100644
  #ifdef _WIN32
  #include <windows.h>
  #endif
-@@ -48,6 +57,184 @@ void mgs_card_service(const MgsModule* mod, void* cpu);
+@@ -48,6 +57,197 @@ void mgs_card_service(const MgsModule* mod, void* cpu);
  /* The engine's own globals, once OSLink has told us where they are. */
  static uint32_t s_engine_bss;
  
@@ -13983,7 +14151,20 @@ index 1986ad3..7b2133c 100644
 +    (void)mkdir(dir, 0777);
 +    {   /* PORT MENU HOOK (22/11/2026): LOG TO FILE = NO writes config/no_log. */
 +        FILE* off = fopen("sdmc:/switch/MGSTTS/config/no_log", "rb");
-+        if (off) { fclose(off); return; }
++        if (off) {
++            fclose(off);
++            /* FASE 200: the memory card autosave lives in the flusher thread, so the thread runs with the log
++             * off too (it then only saves the cards: mgs_log_flush_now returns at once without a file). Without
++             * it a save reached the SD only at a normal exit, and closing with HOME lost it. */
++            mutexInit(&s_ring_lock);
++            mutexInit(&s_file_lock);
++            mutexInit(&s_log_cv_lock);
++            condvarInit(&s_log_cv);
++            if (R_SUCCEEDED(threadCreate(&s_log_thread, mgs_log_flusher, NULL, NULL, 0x10000, 0x3B, -2)) &&
++                R_SUCCEEDED(threadStart(&s_log_thread)))
++                s_log_thread_on = 1;
++            return;
++        }
 +    }
 +    {   /* One log per launch: keep the previous run's log as <name>.prev-NNN instead of overwriting it
 +         * (a test session restarts the port many times and every run's numbers are needed). */
@@ -14045,7 +14226,7 @@ index 1986ad3..7b2133c 100644
  /* WHETHER THE ENGINE EVER TRIES TO UNPARK ITSELF.
   *
   * A cutscene sets a bit in the scheduler's global mask, which gates most of
-@@ -207,8 +394,10 @@ static void movie_state_trace(void* cpu)
+@@ -207,8 +407,10 @@ static void movie_state_trace(void* cpu)
      last = st; entered = ticks;
  }
  
@@ -14056,7 +14237,7 @@ index 1986ad3..7b2133c 100644
      task_mask_watch(cpu);
      movie_kick(cpu);
      movie_clock_trace(cpu);
-@@ -403,6 +592,31 @@ static int s_quit_requested;
+@@ -403,6 +605,31 @@ static int s_quit_requested;
   * MGS_PRESENT_INLINE=1 puts presentation back on the game's thread. */
  static int s_present_threaded;
  static int s_present_pending;
@@ -14088,7 +14269,7 @@ index 1986ad3..7b2133c 100644
  /* WHERE A FRAME IS LOST BETWEEN THE GAME AND THE SCREEN (F372), printed
   * once a second with MGS_TIME_FRAME=1: frames the game handed over, those
   * handed over again before the presenter took the last (merged - never
-@@ -434,21 +648,152 @@ static void note_present_cadence(void)
+@@ -434,21 +661,152 @@ static void note_present_cadence(void)
   * The key is the one described in frame_pump. */
  static void retrace_drawn(uint32_t vi)
  {
@@ -14241,7 +14422,7 @@ index 1986ad3..7b2133c 100644
      static uint64_t shown = ~0ull;
      uint64_t copies;
  
-@@ -568,14 +913,62 @@ static void frame_pump(void)
+@@ -568,14 +926,62 @@ static void frame_pump(void)
           * is drawn first - once per displayed frame, and a wait only when
           * the render thread is actually behind. */
          static uint32_t last_vi;
@@ -14305,7 +14486,7 @@ index 1986ad3..7b2133c 100644
      /* HEADLESS, THE SAME RULE IS COUNTED INSTEAD OF DRAWN.
       *
       * Presentation only ever ran with a window, so a headless run could not
-@@ -583,17 +976,19 @@ static void frame_pump(void)
+@@ -583,17 +989,19 @@ static void frame_pump(void)
       * fps instead of 25 is exactly a presentation fault. The key is the
       * same, so the cadence printed at exit is the one a window would show. */
      if (!s_display_windowed) {
@@ -14327,7 +14508,7 @@ index 1986ad3..7b2133c 100644
          return;
      }
      /* The frame cap lives here now, as a question rather than a sleep: a
-@@ -603,7 +998,7 @@ static void frame_pump(void)
+@@ -603,7 +1011,7 @@ static void frame_pump(void)
          int mgs_display_may_present(void);
          if (!mgs_display_may_present()) return;
      }
@@ -14336,7 +14517,7 @@ index 1986ad3..7b2133c 100644
      note_present_cadence();
  
      {   /* The whole presentation step - YUV to RGB, the streaming texture
-@@ -636,11 +1031,38 @@ typedef struct {
+@@ -636,11 +1044,38 @@ typedef struct {
      int done;
  } GuestRun;
  
@@ -14375,7 +14556,7 @@ index 1986ad3..7b2133c 100644
      g->result = mgs_module_run(g->mod, g->cpu, g->limit);
      __atomic_store_n(&g->done, 1, __ATOMIC_RELEASE);
      return 0;
-@@ -655,6 +1077,8 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -655,6 +1090,8 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
      SDL_PropertiesID props = SDL_CreateProperties();
      memset(&g, 0, sizeof g);
      g.mod = mod; g.cpu = cpu; g.limit = limit;
@@ -14384,7 +14565,7 @@ index 1986ad3..7b2133c 100644
      /* Deep: translated code turns guest calls into host calls. */
      SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER,
                             (void*)guest_thread_main);
-@@ -662,6 +1086,17 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -662,6 +1099,17 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
      SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, "twin-sn:guest");
      SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER,
                            64ll * 1024 * 1024);
@@ -14402,7 +14583,7 @@ index 1986ad3..7b2133c 100644
      t = SDL_CreateThreadWithProperties(props);
      SDL_DestroyProperties(props);
      if (!t) {
-@@ -669,6 +1104,11 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -669,6 +1117,11 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
                  SDL_GetError());
          s_present_threaded = 0;
          mgs_raise_thread_priority("guest", 0);
@@ -14414,7 +14595,7 @@ index 1986ad3..7b2133c 100644
          return mgs_module_run(mod, cpu, limit);
      }
      fprintf(stderr, "[video] the game runs on its own thread; this one "
-@@ -677,6 +1117,16 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -677,6 +1130,16 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
      unsigned pst_capped = 0, pst_same = 0, pst_shown = 0;
      long long pst_t0 = 0, pst_last = 0, pst_worst_gap = 0, pst_worst_call = 0,
                pst_worst_pump = 0;
@@ -14431,7 +14612,7 @@ index 1986ad3..7b2133c 100644
      while (!__atomic_load_n(&g.done, __ATOMIC_ACQUIRE)) {
          struct timespec lt;
          long long now, pump_ns;
-@@ -685,6 +1135,363 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -685,6 +1148,363 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
          if (pst_last && now - pst_last > pst_worst_gap) pst_worst_gap = now - pst_last;
          pst_last = now;
          if (!pst_t0) pst_t0 = now;
@@ -14795,7 +14976,7 @@ index 1986ad3..7b2133c 100644
          if (pst_on && now - pst_t0 >= 1000000000ll) {
              fprintf(stderr, "[present] 1 s: %u handed over, %u merged before "
                      "taken, %u refused by the cap, %u same picture, %u shown; "
-@@ -697,15 +1504,88 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -697,15 +1517,88 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
              pst_worst_gap = pst_worst_call = pst_worst_pump = 0;
              pst_t0 = now;
          }
@@ -14885,7 +15066,7 @@ index 1986ad3..7b2133c 100644
              void mgs_display_add_present_ns(long long ns);
              /* NO FRAME CAP HERE (F372). Frames arrive at the rate the
               * game flips, which its own video timing already paces; a cap
-@@ -715,7 +1595,9 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -715,7 +1608,9 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
                  struct timespec a, b;
                  long long call;
                  clock_gettime(CLOCK_MONOTONIC, &a);
@@ -14895,7 +15076,7 @@ index 1986ad3..7b2133c 100644
                      mgs_video_present();
                      ++pst_shown;
                  } else {
-@@ -728,7 +1610,17 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -728,7 +1623,17 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
                  mgs_display_add_present_ns(call);
              }
          } else {
@@ -14913,7 +15094,7 @@ index 1986ad3..7b2133c 100644
          }
      }
      SDL_WaitThread(t, NULL);
-@@ -740,7 +1632,7 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
+@@ -740,7 +1645,7 @@ static MgsRunResult run_with_presenter(const MgsModule* mod, void* cpu,
  #include <stdlib.h>
  #include <string.h>
  #include <unistd.h>
@@ -14922,7 +15103,7 @@ index 1986ad3..7b2133c 100644
  #include <execinfo.h>
  #endif
  #include <stdarg.h>
-@@ -814,17 +1706,57 @@ static unsigned long s_patched_calls;
+@@ -814,17 +1719,57 @@ static unsigned long s_patched_calls;
  #define PATCH_COUNTS 64
  static struct { uint32_t addr; uint64_t calls; } s_patch_counts[PATCH_COUNTS];
  
@@ -14986,7 +15167,7 @@ index 1986ad3..7b2133c 100644
  }
  
  static void patch_report(void)
-@@ -888,27 +1820,81 @@ static int mem_shim_disabled(void)
+@@ -888,27 +1833,81 @@ static int mem_shim_disabled(void)
  }
  
  static int native_keeps(uint32_t address);
@@ -15073,7 +15254,7 @@ index 1986ad3..7b2133c 100644
      fn((CPUState*)cpu_state);
  
      /* A native replacement stands in for a function that ended in `blr`, so
-@@ -934,9 +1920,8 @@ static unsigned long mgs_host_patched_calls(void) { return s_patched_calls; }
+@@ -934,9 +1933,8 @@ static unsigned long mgs_host_patched_calls(void) { return s_patched_calls; }
   * replaced because the C backend sent mtmsr to a slow host fallback, and in
   * native code they are three instructions - where a replacement costs an
   * exit from native code, a trip through the run loop and a re-entry, some
@@ -15085,7 +15266,7 @@ index 1986ad3..7b2133c 100644
  static int native_keeps(uint32_t address)
  {
      return s_native_module &&
-@@ -954,6 +1939,35 @@ static int mgs_host_patch_query(uint32_t address)
+@@ -954,6 +1952,35 @@ static int mgs_host_patch_query(uint32_t address)
      return mgs_patch_lookup(address) != NULL;
  }
  
@@ -15121,7 +15302,7 @@ index 1986ad3..7b2133c 100644
  /* A SECOND signal exits outright.
   *
   * Setting a flag is the right FIRST response: the run loop notices it at the
-@@ -1016,7 +2030,7 @@ static void on_interrupt(int sig)
+@@ -1016,7 +2043,7 @@ static void on_interrupt(int sig)
           * changed nothing. backtrace() is not formally async-signal-safe,
           * but this path is about to _exit anyway, and a stack that is
           * occasionally garbled beats three rounds of inference. */
@@ -15130,7 +15311,7 @@ index 1986ad3..7b2133c 100644
          {
              void* frames[24];
              int n = backtrace(frames, 24);
-@@ -1024,6 +2038,7 @@ static void on_interrupt(int sig)
+@@ -1024,6 +2051,7 @@ static void on_interrupt(int sig)
              backtrace_symbols_fd(frames, n, 2);
          }
  #endif
@@ -15138,7 +15319,7 @@ index 1986ad3..7b2133c 100644
          _exit(130);
      }
      mgs_module_interrupted = 1;
-@@ -1092,14 +2107,29 @@ static void trace_dsp_donecb(void* cpu, const uint32_t* gpr)
+@@ -1092,14 +2120,29 @@ static void trace_dsp_donecb(void* cpu, const uint32_t* gpr)
   * whole question. */
  static void trace_suspend(void* cpu, const uint32_t* gpr)
  {
@@ -15172,7 +15353,7 @@ index 1986ad3..7b2133c 100644
  }
  
  /* Which queues are slept on, and which are woken.
-@@ -1642,7 +2672,18 @@ static void exe_directory(const char* argv0, char* out, size_t out_size)
+@@ -1642,7 +2685,18 @@ static void exe_directory(const char* argv0, char* out, size_t out_size)
      ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1u);
  
      if (n > 0) buf[n] = '\0';
@@ -15192,12 +15373,21 @@ index 1986ad3..7b2133c 100644
  #endif
  
      slash = strrchr(buf, '/');
-@@ -1708,10 +2749,101 @@ int main(int argc, char** argv)
+@@ -1708,10 +2762,110 @@ int main(int argc, char** argv)
      FILE* report = stdout;
      int i;
  
++#ifdef __SWITCH__
++    {   /* FASE 198: auto updater, before the log, the settings, the window and any thread (switch/mgs_update.cpp). */
++        int mgs_update_at_start(int argc, char** argv);
++        mgs_update_at_start(argc, argv);
++    }
++#endif
 +    mgs_log_init();
 +    fprintf(stderr, "[boot] main entered argc=%d\n", argc);
++#ifdef __SWITCH__
++    { void mgs_update_log_start(void); mgs_update_log_start(); }
++#endif
 +#ifdef MGS_PGO_GEN
 +    {
 +        void mgs_pgo_init(void);
@@ -15296,7 +15486,7 @@ index 1986ad3..7b2133c 100644
  
      for (i = 1; i < argc; ++i) {
          if (!strcmp(argv[i], "--disc1") && i + 1 < argc)       disc1_arg = argv[++i];
-@@ -1725,12 +2857,16 @@ int main(int argc, char** argv)
+@@ -1725,12 +2879,16 @@ int main(int argc, char** argv)
      }
  
      memset(&rt, 0, sizeof rt);
@@ -15313,7 +15503,7 @@ index 1986ad3..7b2133c 100644
  
      /* A DRIVER WITH NO WINDOW IS HEADLESS, WHATEVER THE FLAGS SAY.
       *
-@@ -1750,10 +2886,12 @@ int main(int argc, char** argv)
+@@ -1750,10 +2908,12 @@ int main(int argc, char** argv)
          }
      }
  
@@ -15326,7 +15516,7 @@ index 1986ad3..7b2133c 100644
      /* CONTROLLERS (F376): any SDL3 gamepad - Xbox, PlayStation, Switch,
       * Steam Deck - on every platform SDL supports, into port 1 beside the
       * keyboard. Plugging one in later is picked up by the event pump. */
-@@ -1781,6 +2919,7 @@ int main(int argc, char** argv)
+@@ -1781,6 +2941,7 @@ int main(int argc, char** argv)
       * anything but the checkout root. That is why a launcher script was still
       * required to start the port. */
      exe_directory(argv[0], exe_dir_buf, sizeof exe_dir_buf);
@@ -15334,7 +15524,7 @@ index 1986ad3..7b2133c 100644
  
  #ifdef MGS_HAVE_LAUNCHER
      /* THE LAUNCHER (design document; Ben, 2026-09-25): the discs, the hash
-@@ -1824,12 +2963,69 @@ int main(int argc, char** argv)
+@@ -1824,12 +2985,69 @@ int main(int argc, char** argv)
      }
  #endif
  
@@ -15404,7 +15594,7 @@ index 1986ad3..7b2133c 100644
      if (!mgs_disc_mount(&disc1, path1)) {
          /* Naming what was tried AND where it came from, because "not found"
           * is a different problem from "found the wrong thing". */
-@@ -1841,15 +3037,26 @@ int main(int argc, char** argv)
+@@ -1841,15 +3059,26 @@ int main(int argc, char** argv)
      printf("disc 1: %s  [%s, disc %u]  via %s\n",
             path1, disc1.game_id, disc1.disc_number + 1u,
             mgs_disc_source_name(src1));
@@ -15433,7 +15623,7 @@ index 1986ad3..7b2133c 100644
  
      mgs_profile_start();
      /* MGS_JOBS=<n> sizes the worker pool; 0 (the default) picks one per
-@@ -1859,6 +3066,8 @@ int main(int argc, char** argv)
+@@ -1859,6 +3088,8 @@ int main(int argc, char** argv)
       * byte-identical and the third was not. */
      {
          const char* env = getenv("MGS_JOBS");
@@ -15442,7 +15632,7 @@ index 1986ad3..7b2133c 100644
          jobs = mgs_jobs_create(env ? (unsigned)strtoul(env, NULL, 0) : 0u);
      }
      {
-@@ -1871,30 +3080,23 @@ int main(int argc, char** argv)
+@@ -1871,30 +3102,23 @@ int main(int argc, char** argv)
          /* A window gets paced to a frame rate; a headless run does not,
           * because sleeping on the host clock would make it unreproducible
           * and reproducibility is the whole point of the headless path. */
@@ -15488,7 +15678,7 @@ index 1986ad3..7b2133c 100644
      /* THE AUDIO DEVICE, and why it opens even headless-adjacent.
       *
       * The mixer runs regardless, because the guest's timing depends on voice
-@@ -1910,7 +3112,15 @@ int main(int argc, char** argv)
+@@ -1910,7 +3134,15 @@ int main(int argc, char** argv)
       * Three separate "the audio is clean" conclusions came out of that,
       * against a user who could hear it juddering. A headless run still
       * opens nothing by default, so batch runs stay silent. */
@@ -15505,7 +15695,7 @@ index 1986ad3..7b2133c 100644
      {   /* The run loop paces the guest against the device; see
           * mgs_audio_pace for why it is not done inside the mixer. */
          void mgs_module_set_pace(void (*fn)(void));
-@@ -1939,24 +3149,32 @@ int main(int argc, char** argv)
+@@ -1939,24 +3171,32 @@ int main(int argc, char** argv)
       * silently keeps the CPU path - which is right, and worth knowing
       * before reading a headless measurement as if it exercised this. */
      if (!getenv("MGS_NO_GPU")) {
@@ -15539,7 +15729,7 @@ index 1986ad3..7b2133c 100644
      mgs_disc_set_bind(&rt, &disc1, disc2.mounted ? &disc2 : NULL);
      mgs_dvd_bind(&rt, &dvd);
  
-@@ -1969,12 +3187,14 @@ int main(int argc, char** argv)
+@@ -1969,12 +3209,14 @@ int main(int argc, char** argv)
  
      mgs_runtime_set_current(&rt);
      mgs_sched_init(&rt);
@@ -15554,7 +15744,7 @@ index 1986ad3..7b2133c 100644
          long n = mgs_dvd_read_sync(&dvd, "shared/mgso_pal.rel", 0x80100000u, 0u, 32u);
          printf("self-check: read %ld bytes of the overlay; first word 0x%08X "
                 "(its module id)\n", n, guest_read32(&rt.mem, 0x80100000u));
-@@ -1989,6 +3209,7 @@ int main(int argc, char** argv)
+@@ -1989,6 +3231,7 @@ int main(int argc, char** argv)
          MgsDolInfo dol;
          if (!mgs_dol_load_from_disc(&rt.mem, &disc1, &dol)) {
              fprintf(stderr, "could not load main.dol into guest memory\n");
@@ -15562,7 +15752,7 @@ index 1986ad3..7b2133c 100644
          } else {
              /* The boot ROM's legacy, written AFTER the DOL is loaded - the
               * DOL's own bss clear would otherwise wipe it - and before the
-@@ -1998,6 +3219,9 @@ int main(int argc, char** argv)
+@@ -1998,6 +3241,9 @@ int main(int argc, char** argv)
              printf("loaded main.dol: %u sections, %u bytes, bss 0x%08X+%u, entry 0x%08X\n",
                     dol.section_count, dol.loaded_bytes, dol.bss_address,
                     dol.bss_size, dol.entry_point);
@@ -15572,7 +15762,7 @@ index 1986ad3..7b2133c 100644
              overlay_line("DOL: %u SECTIONS  %u KB", dol.section_count,
                           dol.loaded_bytes / 1024u);
          }
-@@ -2017,6 +3241,18 @@ int main(int argc, char** argv)
+@@ -2017,6 +3263,18 @@ int main(int argc, char** argv)
              printf("module: found %s\n", module_path);
          }
      }
@@ -15591,7 +15781,7 @@ index 1986ad3..7b2133c 100644
  
      if (!module_path) {
          printf("\nNo module found and none given: the runtime is up, but\n"
-@@ -2026,8 +3262,10 @@ int main(int argc, char** argv)
+@@ -2026,8 +3284,10 @@ int main(int argc, char** argv)
          void* cpu;
  
          printf("\nloading module: %s\n", module_path);
@@ -15602,7 +15792,7 @@ index 1986ad3..7b2133c 100644
          } else {
              overlay_line("MODULE: %s  ENTRY 0x%08X", mod.game_id, mod.entry_point);
              overlay_line("CHUNKS: %u   REL MODULES: %u", mod.chunk_ranges, mod.rel_modules);
-@@ -2036,6 +3274,9 @@ int main(int argc, char** argv)
+@@ -2036,6 +3296,9 @@ int main(int argc, char** argv)
              printf("  cpu state    : %u bytes\n", mod.cpu_state_size);
              printf("  code ranges  : %u   chunks: %u   rel modules: %u\n",
                     mod.code_ranges, mod.chunk_ranges, mod.rel_modules);
@@ -15612,7 +15802,7 @@ index 1986ad3..7b2133c 100644
  
              /* The module's game id must match the disc's, or we would run one
               * game's code against another's assets and fail somewhere
-@@ -2043,12 +3284,15 @@ int main(int argc, char** argv)
+@@ -2043,12 +3306,15 @@ int main(int argc, char** argv)
              if (strncmp(mod.game_id, disc1.game_id, 6) != 0) {
                  fprintf(stderr, "  REFUSED: module is for %s, disc is %s\n",
                          mod.game_id, disc1.game_id);
@@ -15628,7 +15818,7 @@ index 1986ad3..7b2133c 100644
                  } else {
                      /* Point the SDK shims at the module's registers, so a
                       * shim reads exactly what the translated code passed. */
-@@ -2093,7 +3337,11 @@ int main(int argc, char** argv)
+@@ -2093,7 +3359,11 @@ int main(int argc, char** argv)
                       * entirely, so a boot failure can be attributed to it or
                       * cleared of it in one run. */
                      if (!getenv("MGS_NO_DISPLAY")) {
@@ -15640,7 +15830,24 @@ index 1986ad3..7b2133c 100644
                          /* Audio RAM. ARInit probes it before anything else
                           * can use it, and the boot stops in __ARChecksize
                           * without it. */
-@@ -2123,6 +3371,9 @@ int main(int argc, char** argv)
+@@ -2103,6 +3373,16 @@ int main(int argc, char** argv)
+                              * keeps saves out of the tree's way. */
+                             mgs_mmio_attach_card(mgs_host_mmio(), &rt.mem,
+                                                  mgs_card_path());
++                            {   /* FASE 200: slot B beside it: the same name with slot_b (slot_a_usa -> slot_b_usa). */
++                                char pb[512];
++                                const char* pa = mgs_card_path();
++                                const char* at = strstr(pa, "slot_a");
++                                if (at && strlen(pa) < sizeof pb) {
++                                    memcpy(pb, pa, strlen(pa) + 1u);
++                                    pb[(size_t)(at - pa) + 5u] = 'b';
++                                } else snprintf(pb, sizeof pb, "%s.slot_b", pa);
++                                mgs_mmio_attach_card_b(mgs_host_mmio(), pb);
++                            }
+                         }
+                     s_display_mem = &rt.mem;
+                     mgs_profile_set_guest_ram(rt.mem.ram);
+@@ -2123,6 +3403,9 @@ int main(int argc, char** argv)
                      mgs_module_set_display(display_pump);
                      mgs_module_set_frame(frame_pump);
                      mgs_module_set_progress(progress_counter);
@@ -15650,7 +15857,7 @@ index 1986ad3..7b2133c 100644
                      }
  
                      /* Tell the interrupt layer where the guest's own
-@@ -2184,6 +3435,15 @@ int main(int argc, char** argv)
+@@ -2184,6 +3467,15 @@ int main(int argc, char** argv)
                              mgs_module_trace_calls3(0x80023CCCu, trace_suspend);
                              mgs_module_trace_calls4(0x80023A44u, trace_resume);
                          }
@@ -15666,7 +15873,7 @@ index 1986ad3..7b2133c 100644
                          if (getenv("MGS_TRACE_DSPCB")) {
                              mgs_module_trace_calls(0x80032924u, trace_dsp_initcb);
                              mgs_module_trace_calls2(0x80032988u, trace_dsp_donecb);
-@@ -2211,15 +3471,37 @@ int main(int argc, char** argv)
+@@ -2211,15 +3503,37 @@ int main(int argc, char** argv)
                                  void mgs_interrupt_set_ee_flag(uint32_t*);
                                  q(mgs_host_patch_query);
                                  s_native_module = 1;
@@ -15704,7 +15911,7 @@ index 1986ad3..7b2133c 100644
                      }
  
                      overlay_line("PATCH TABLE: %s",
-@@ -2227,6 +3509,12 @@ int main(int argc, char** argv)
+@@ -2227,6 +3541,12 @@ int main(int argc, char** argv)
                      overlay_line("RUNNING FROM 0x%08X", mod.entry_point);
                      if (!headless) { overlay_draw(1); mgs_video_present(); }
                      printf("\nrunning from 0x%08X ...\n\n", mod.entry_point);
@@ -15717,7 +15924,7 @@ index 1986ad3..7b2133c 100644
                      {
                          /* MGS_STEPS overrides the ceiling. The default is a
                           * few seconds of guest time - enough to reach the
-@@ -2270,6 +3558,8 @@ int main(int argc, char** argv)
+@@ -2270,6 +3590,8 @@ int main(int argc, char** argv)
                           * renderer's counters final, before anything below
                           * reads them. */
                          { void mgs_display_gx_stop(void); mgs_display_gx_stop(); }
@@ -15726,7 +15933,7 @@ index 1986ad3..7b2133c 100644
                          static const char* why[] = {
                              "no code for that address",
                              "guest is spinning",
-@@ -2279,6 +3569,20 @@ int main(int argc, char** argv)
+@@ -2279,6 +3601,20 @@ int main(int argc, char** argv)
                          };
                          printf("\nstopped after %llu steps: %s, pc = 0x%08X\n",
                                 (unsigned long long)r.steps, why[r.stop], r.pc);
@@ -15747,6 +15954,16 @@ index 1986ad3..7b2133c 100644
                          {
                              /* r13 and r2 are the small-data-area bases, set
                               * once by __init_registers. A wrong r13 makes
+@@ -3745,6 +5081,9 @@ int main(int argc, char** argv)
+     }
+ 
+     mgs_mmio_card_flush(mgs_host_mmio());
++#ifdef __SWITCH__
++    { extern void mgs_update_note_exit(void); mgs_update_note_exit(); }   /* FASE 201 */
++#endif
+     if (report != stdout) fclose(report);
+     mgs_jobs_destroy(jobs);
+     if (disc2.mounted) mgs_disc_unmount(&disc2);
 diff --git a/host/mgs_prof.h b/host/mgs_prof.h
 new file mode 100644
 index 0000000..920ee5b
@@ -15809,7 +16026,7 @@ index 0000000..b49c27f
 +#endif
 +#endif
 diff --git a/host/module.c b/host/module.c
-index ff286b7..73a729c 100644
+index ff286b7..ea3710c 100644
 --- a/host/module.c
 +++ b/host/module.c
 @@ -10,6 +10,7 @@
@@ -15820,7 +16037,20 @@ index ff286b7..73a729c 100644
  #include "platform/sdl_video.h"
  #include "module.h"
  #include "platform/mmio.h"
-@@ -831,6 +832,31 @@ volatile const char* mgs_module_phase = "start";
+@@ -581,6 +582,12 @@ void mgs_module_guest_write32(void* cpu, uint32_t addr, uint32_t v)
+     gwrite32(cpu, addr, v);
+ }
+ 
++/* FASE 201: one halfword and nothing beside it (the mixer rewrote the neighbour field of a voice block). */
++void mgs_module_guest_write16(void* cpu, uint32_t addr, uint32_t v)
++{
++    gwrite16(cpu, addr, (uint16_t)v);
++}
++
+ uint32_t mgs_module_msr(const void* cpu)
+ {
+     uint32_t msr;
+@@ -831,6 +838,34 @@ volatile const char* mgs_module_phase = "start";
  /* Cycles the translated code may run per dispatch call. See MGS_BUDGET. */
  static uint32_t s_budget = 100000u;
  
@@ -15835,9 +16065,12 @@ index ff286b7..73a729c 100644
 +    return (uint64_t)clock();
 +#endif
 +}
++extern int mgs_diag_on;
 +static inline int disp_timed(const MgsModule* mod, void* cpu, uint32_t pc)
 +{
-+    uint64_t t0 = disp_tick();
++    uint64_t t0;
++    if (!mgs_diag_on) return mod->dispatch(cpu, pc);   /* FASE 202: timed only with the log on */
++    t0 = disp_tick();
 +    int ok = mod->dispatch(cpu, pc);
 +    s_disp_ticks += disp_tick() - t0;
 +    ++s_disp_calls;
@@ -15852,7 +16085,7 @@ index ff286b7..73a729c 100644
  /* MGS_RUN_SECONDS: when the run must stop, or zero for never. */
  static uint64_t run_until_ns;
  
-@@ -1231,6 +1257,120 @@ static uint32_t retrace_count_addr(void* cpu)
+@@ -1231,6 +1266,120 @@ static uint32_t retrace_count_addr(void* cpu)
      return cached;
  }
  
@@ -15973,7 +16206,7 @@ index ff286b7..73a729c 100644
  /* Parse a comma-separated list of frame numbers once. */
  static unsigned parse_at(const char* at, uint32_t* want, unsigned max)
  {
-@@ -1547,6 +1687,45 @@ void mgs_module_print_recent(const char* why)
+@@ -1547,6 +1696,45 @@ void mgs_module_print_recent(const char* why)
      fprintf(stderr, "\n");
  }
  
@@ -16019,7 +16252,7 @@ index ff286b7..73a729c 100644
  MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
  {
      MgsRunResult r;
-@@ -1584,11 +1763,18 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1584,11 +1772,18 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
      unsigned long long forced_retrace = 0ull;
      uint64_t due_vi = 0;
      uint64_t next_due = 0;   /* earliest hook deadline; see the loop */
@@ -16038,7 +16271,7 @@ index ff286b7..73a729c 100644
      uint64_t due_pe = 0, due_dsp = 0, due_pend = 0, due_aram = 0,
               due_aid = 0, due_pump = 0, due_disp = 0, due_pace = 0;
      uint32_t last_pc = 0u;
-@@ -1597,6 +1783,7 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1597,6 +1792,7 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
      uint64_t trace_from = 0u;
      uint64_t trace_every = 0u;
      uint64_t heartbeat = 0u;
@@ -16046,7 +16279,7 @@ index ff286b7..73a729c 100644
      int profile = 0;
      uint32_t caller_of = 0u;
      unsigned caller_size_reg = 5u;
-@@ -1606,6 +1793,8 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1606,6 +1802,8 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
       * path is the interesting part. */
      {
          const char* env = getenv("MGS_TRACE_STEPS");
@@ -16055,7 +16288,7 @@ index ff286b7..73a729c 100644
          trace_steps = env ? (uint64_t)strtoull(env, NULL, 0) : 0u;
          env = getenv("MGS_TRACE_FROM");
          trace_from = env ? (uint64_t)strtoull(env, NULL, 0) : 0u;
-@@ -1614,8 +1803,27 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1614,8 +1812,27 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
           * without producing 40 million lines. */
          env = getenv("MGS_TRACE_EVERY");
          trace_every = env ? (uint64_t)strtoull(env, NULL, 0) : 0u;
@@ -16084,7 +16317,7 @@ index ff286b7..73a729c 100644
          profile = getenv("MGS_PROFILE") != NULL;
          s_cycle_census = getenv("MGS_CYCLE_CENSUS") != NULL;
          /* MGS_RUN_SECONDS=<n>: STOP THE RUN AT A WALL-CLOCK TIME.
-@@ -1669,6 +1877,29 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1669,6 +1886,29 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
      s_recent_count = &recent_n;
  
      memset(&r, 0, sizeof r);
@@ -16114,7 +16347,7 @@ index ff286b7..73a729c 100644
      {   /* MGS_RETRACE_STEPS still forces a STEP period, as it did. */
          const char* e = getenv("MGS_RETRACE_STEPS");
          forced_retrace = (e && *e) ? strtoull(e, NULL, 10) : 0ull;
-@@ -1710,11 +1941,37 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1710,11 +1950,37 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
       * off in an ordinary run, and testing each on every step was part of
       * what made this loop 10% of the program. */
      const int diag_any = (s_memwatch_addr != 0u) || profile ||
@@ -16153,7 +16386,7 @@ index ff286b7..73a729c 100644
          /* Guest time advances with the run loop. The Gekko timebase is
           * 40.5 MHz - the 162 MHz bus divided by four - so a 60 Hz field is
           * 675,000 ticks. Without this every timed wait in the SDK spins
-@@ -1745,6 +2002,9 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1745,6 +2011,9 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
           * rather than every step, because `clock_gettime` is a vDSO call of
           * about 20 ns and doing it per step would itself become the cost
           * this change exists to remove. */
@@ -16163,7 +16396,7 @@ index ff286b7..73a729c 100644
          if (wall_clock) {
              /* TIME ARRIVES IN A POOL AND IS PAID OUT IN SMALL COINS.
               *
-@@ -1802,13 +2062,18 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1802,13 +2071,18 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
                   * clamped step and resynchronise to now, which is what
                   * every game loop that has ever worked does with a long
                   * frame: drop the time, do not try to replay it. */
@@ -16184,7 +16417,7 @@ index ff286b7..73a729c 100644
                  tick_batch = 0;
                  }
              }
-@@ -1826,9 +2091,27 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1826,9 +2100,27 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
               * that deadline, the hook fires on the next step, the next
               * deadline is computed - while paying out everything real time
               * has accumulated whenever no hook is near. */
@@ -16213,7 +16446,7 @@ index ff286b7..73a729c 100644
                  if (pay) {
                      tick_pool -= pay;
                      gt += pay;
-@@ -1899,7 +2182,8 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1899,7 +2191,8 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
           * permanently disabled from then on and exactly one is ever
           * delivered. That is precisely how this presented. */
          if (forced_retrace ? (r.steps % forced_retrace) == 0ull
@@ -16223,7 +16456,7 @@ index ff286b7..73a729c 100644
              /* Re-read the field period HERE, once a field, rather than in
               * the step above. A PAL field is 810,000 ticks and an NTSC one
               * 675,000, and the guest can change which. */
-@@ -1916,11 +2200,19 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -1916,11 +2209,19 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
                      (uint8_t)(gp >> 32), (uint8_t)(gp >> 40),
                      (uint8_t)(gp >> 48), (uint8_t)(gp >> 56));
              }
@@ -16243,7 +16476,7 @@ index ff286b7..73a729c 100644
          }
  
          /* The graphics processor's completion signal, checked far more often
-@@ -2023,7 +2315,7 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -2023,7 +2324,7 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
           * against can actually happen. */
          if (!wall_clock &&
              (gt >= due_pace ? (due_pace = gt + 8192ull, 1) : 0) && s_pace)
@@ -16252,7 +16485,7 @@ index ff286b7..73a729c 100644
  
          if ((gt >= due_pump ? (due_pump = gt + 4096ull, 1) : 0) && s_pump)
              s_pump(mod, cpu, s_pump_user);
-@@ -2043,6 +2335,47 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -2043,6 +2344,47 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
          if (due_disp < next_due) next_due = due_disp;
          if (!forced_retrace && due_vi < next_due) next_due = due_vi;
          if (!wall_clock && due_pace < next_due) next_due = due_pace;
@@ -16300,7 +16533,7 @@ index ff286b7..73a729c 100644
          }
  
          /* Diagnostics, all behind one flag decided before the loop. */
-@@ -2077,6 +2410,12 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -2077,6 +2419,12 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
              }
          }
  
@@ -16313,7 +16546,7 @@ index ff286b7..73a729c 100644
          pc = mgs_module_pc(cpu);
  
          /* Read the arguments of a watched call as the guest reaches it. The
-@@ -2204,11 +2543,17 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -2204,11 +2552,17 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
                  caller_sample(lr, caller_size_reg < 32u ? g[caller_size_reg] : 0u);
              }
  
@@ -16332,7 +16565,7 @@ index ff286b7..73a729c 100644
                  /* Steps alone say the host is alive, which is rarely the
                   * question. What matters is whether the GAME is getting
                   * anywhere, so the counters that move when it does are here
-@@ -2218,13 +2563,9 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -2218,13 +2572,9 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
                          (unsigned long long)r.steps, pc,
                          (unsigned long long)(s_progress ? s_progress(0) : 0),
                          (unsigned long long)(s_progress ? s_progress(1) : 0));
@@ -16347,7 +16580,7 @@ index ff286b7..73a729c 100644
  
          /* Refill the cycle budget. The translated code decrements it and
           * returns when it hits zero; leaving it empty would return
-@@ -2305,8 +2646,9 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
+@@ -2305,8 +2655,9 @@ MgsRunResult mgs_module_run(const MgsModule* mod, void* cpu, uint64_t max_steps)
              if (!ok) goto uncovered;
              continue;
          }
@@ -16358,7 +16591,7 @@ index ff286b7..73a729c 100644
              r.stop = MGS_STOP_UNCOVERED;
              r.pc = pc;
              /* An uncovered address at an exception vector is not a gap in the
-@@ -2413,6 +2755,15 @@ static uint32_t s_call_fail_pc;
+@@ -2413,6 +2764,15 @@ static uint32_t s_call_fail_pc;
  
  uint32_t mgs_module_call_fail_pc(void) { return s_call_fail_pc; }
  
@@ -16374,7 +16607,7 @@ index ff286b7..73a729c 100644
  int mgs_module_call_guest(const MgsModule* mod, void* cpu, uint32_t address,
                            const uint32_t* args, unsigned arg_count,
                            uint64_t max_steps)
-@@ -2461,8 +2812,13 @@ int mgs_module_call_guest(const MgsModule* mod, void* cpu, uint32_t address,
+@@ -2461,8 +2821,13 @@ int mgs_module_call_guest(const MgsModule* mod, void* cpu, uint32_t address,
      mgs_module_set_pc(cpu, address);
  
      s_call_fail_pc = 0u;
@@ -16388,7 +16621,7 @@ index ff286b7..73a729c 100644
          if (pc == MGS_GUEST_RETURN_SENTINEL) { returned = 1; break; }
          /* The check, not the call: this is the per-step path and
           * the trace is off in every normal run. */
-@@ -2481,6 +2837,7 @@ int mgs_module_call_guest(const MgsModule* mod, void* cpu, uint32_t address,
+@@ -2481,6 +2846,7 @@ int mgs_module_call_guest(const MgsModule* mod, void* cpu, uint32_t address,
              break;
          }
      }
@@ -16396,6 +16629,18 @@ index ff286b7..73a729c 100644
  
      memcpy(cpu, saved_core, sizeof saved_core);
      memcpy((uint8_t*)cpu + CPU_GQR_OFFSET, saved_gqr, sizeof saved_gqr);
+diff --git a/host/module.h b/host/module.h
+index 1f077be..215850f 100644
+--- a/host/module.h
++++ b/host/module.h
+@@ -69,6 +69,7 @@ void mgs_module_profile_dump(FILE* out, unsigned top);
+ void mgs_module_watch(uint32_t address);
+ int  mgs_module_watch_result(uint32_t* r3, uint32_t* r4);
+ void mgs_module_guest_write32(void* cpu, uint32_t addr, uint32_t v);
++void mgs_module_guest_write16(void* cpu, uint32_t addr, uint32_t v);   /* FASE 201 */
+ void mgs_module_set_vmem(uint8_t* vmem);
+ 
+ /* Ctrl-C ends the run cleanly, so its report is still printed. */
 diff --git a/host/pgo_nx.c b/host/pgo_nx.c
 new file mode 100644
 index 0000000..efe4c38
@@ -18793,7 +19038,7 @@ index 0000000..4447ff4
 +
 +#endif
 diff --git a/runtime/dvd/disc.c b/runtime/dvd/disc.c
-index 9461dfa..8f16e0e 100644
+index 9461dfa..bc04852 100644
 --- a/runtime/dvd/disc.c
 +++ b/runtime/dvd/disc.c
 @@ -42,6 +42,9 @@ static struct {
@@ -18806,7 +19051,17 @@ index 9461dfa..8f16e0e 100644
  
  /* Set by the DVD shims from the guest call chain before each read.
   *
-@@ -354,6 +357,26 @@ long mgs_disc_read_abs(MgsDisc* disc, void* out, uint32_t offset, uint32_t lengt
+@@ -324,6 +327,9 @@ long mgs_disc_read(MgsDisc* disc, const char* path,
+             long e = disc_fail("seek", buf, errno); fclose(f); return e;
+         }
+         n = fread(out, 1, length, f);
++        if (n < length && ferror(f)) {   /* FASE 202: a read error of the card is an error, not a short file (the caller fills a short read with zeros) */
++            long e = disc_fail("read", buf, errno); fclose(f); return e;
++        }
+         fclose(f);
+ 
+         return (long)n;
+@@ -354,6 +360,26 @@ long mgs_disc_read_abs(MgsDisc* disc, void* out, uint32_t offset, uint32_t lengt
  
      if (!disc->mounted || !out) return -1;
  
@@ -18833,7 +19088,7 @@ index 9461dfa..8f16e0e 100644
      if (disc->kind == MGS_DISC_IMAGE) {
          if (!read_at(disc->image, (long)offset, out, length))
              return disc_fail("abs image read", "seek or short read", errno);
-@@ -388,7 +411,8 @@ long mgs_disc_read_abs(MgsDisc* disc, void* out, uint32_t offset, uint32_t lengt
+@@ -388,7 +414,8 @@ long mgs_disc_read_abs(MgsDisc* disc, void* out, uint32_t offset, uint32_t lengt
              pthread_mutex_lock(&s_tally_lock);
              ++seen;
              pthread_mutex_unlock(&s_tally_lock);
@@ -18843,7 +19098,7 @@ index 9461dfa..8f16e0e 100644
                  fprintf(stderr, "[disc] read %7u bytes  %s + 0x%X\n",
                          length, path, offset - e.offset_or_parent);
          }
-@@ -442,6 +466,7 @@ long mgs_disc_read_abs(MgsDisc* disc, void* out, uint32_t offset, uint32_t lengt
+@@ -442,6 +469,7 @@ long mgs_disc_read_abs(MgsDisc* disc, void* out, uint32_t offset, uint32_t lengt
       * sys/ on an extracted disc), so this is the expected answer for such an
       * offset rather than a fault - but it has to SAY so. */
      fprintf(stderr, "[disc] read of %u bytes at 0x%X REFUSED: that offset is "
@@ -20248,7 +20503,7 @@ index 0000000..661f37e
 +void mgs_raster_fase15_log(void);
 +#endif
 diff --git a/runtime/gx/bp.c b/runtime/gx/bp.c
-index 91661ff..392b6fc 100644
+index 91661ff..b148cad 100644
 --- a/runtime/gx/bp.c
 +++ b/runtime/gx/bp.c
 @@ -1,4 +1,5 @@
@@ -20257,7 +20512,7 @@ index 91661ff..392b6fc 100644
  
  #include <stdio.h>
  #include <stdlib.h>
-@@ -16,8 +17,20 @@ static int32_t tev_field(uint32_t v)
+@@ -16,11 +17,30 @@ static int32_t tev_field(uint32_t v)
      return (x & 0x400) ? x - 0x800 : x;
  }
  
@@ -20267,6 +20522,9 @@ index 91661ff..392b6fc 100644
 +
  void mgs_bp_write(MgsGxBp* bp, uint8_t reg, uint32_t value)
  {
+-    bp->reg[reg] = value & 0x00FFFFFFu;
+-    bp->written[reg] = 1u;
+-    ++bp->rev;
 +    if (reg == MGS_BP_PE_CONTROL) {
 +        uint32_t old = bp->written[reg] ? bp->reg[reg] : 0u;
 +        ++mgs_bp_pe_writes;
@@ -20275,9 +20533,19 @@ index 91661ff..392b6fc 100644
 +            if (mgs_bp_pe_hook) mgs_bp_pe_hook(old, value & 0x00FFFFFFu);
 +        }
 +    }
-     bp->reg[reg] = value & 0x00FFFFFFu;
-     bp->written[reg] = 1u;
-     ++bp->rev;
++    /* FASE 201: the revision only rises when the register changes. Every write raised it, also of the value already
++     * there, and each rise dropped the begin memos of raster.c (keyed by bp.rev). config/bp_rev_always = as before. */
++    {
++        static int always = -1;
++        const int same = bp->written[reg] && bp->reg[reg] == (value & 0x00FFFFFFu);
++        if (always < 0) { FILE* f = fopen("sdmc:/switch/MGSTTS/config/bp_rev_always", "rb"); always = f != NULL; if (f) fclose(f); }
++        bp->reg[reg] = value & 0x00FFFFFFu;
++        bp->written[reg] = 1u;
++        if (!same || always) ++bp->rev;
++    }
+ 
+     /* How many times the copy DESTINATION has been set since the last copy.
+      * A copy that runs with zero writes since the previous one is reusing
 diff --git a/runtime/gx/bp.h b/runtime/gx/bp.h
 index 74d4c9d..427051d 100644
 --- a/runtime/gx/bp.h
@@ -20450,7 +20718,7 @@ index 71194e2..c178bae 100644
                    unsigned width, unsigned height, int to_xfb, int clear);
  
 diff --git a/runtime/gx/fifo.c b/runtime/gx/fifo.c
-index 77efb7c..4c11c1e 100644
+index 77efb7c..7b2f06e 100644
 --- a/runtime/gx/fifo.c
 +++ b/runtime/gx/fifo.c
 @@ -1,11 +1,110 @@
@@ -20814,7 +21082,7 @@ index 77efb7c..4c11c1e 100644
          if (!vsize && count) return 0u;                  /* refuse to guess */
          return 2u + count * vsize;
      }
-@@ -515,10 +790,58 @@ static unsigned command_length(const MgsGx* gx, uint8_t op, const uint8_t* body,
+@@ -515,10 +790,64 @@ static unsigned command_length(const MgsGx* gx, uint8_t op, const uint8_t* body,
  }
  
  static void emit_primitive(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned len);
@@ -20844,6 +21112,12 @@ index 77efb7c..4c11c1e 100644
 +{
 +    unsigned k;
 +    uint64_t t0;
++#ifdef __SWITCH__
++    {   /* FASE 202: the two clock reads per command only with the log on (3.9 million commands per 5 s) */
++        extern int mgs_diag_on;
++        if (!mgs_diag_on) { dispatch_body(gx, op, body, len); return; }
++    }
++#endif
 +    if (op == GX_OP_CALL_DL) { dispatch_body(gx, op, body, len); return; }
 +    k = (op >= GX_OP_DRAW_FIRST) ? 0u : (op == GX_OP_LOAD_BP) ? 1u : (op == GX_OP_LOAD_XF) ? 2u
 +      : (op == GX_OP_LOAD_CP) ? 3u : 4u;
@@ -20874,7 +21148,7 @@ index 77efb7c..4c11c1e 100644
  
      /* MGS_TRACE_GXWINDOW=first,count prints every command in a range.
       *
-@@ -586,6 +909,8 @@ static void dispatch(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned len)
+@@ -586,6 +915,8 @@ static void dispatch(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned len)
          if (!base || !stride) { ++gx->indexed_xf_no_array; return; }
          src = guest_ptr(gx->mem, base + index * stride, count * 4u);
          if (!src) { ++gx->indexed_xf_bad_addr; return; }
@@ -20883,7 +21157,7 @@ index 77efb7c..4c11c1e 100644
          {
              uint32_t words[16];
              unsigned i;
-@@ -660,6 +985,11 @@ static void dispatch(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned len)
+@@ -660,6 +991,11 @@ static void dispatch(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned len)
  static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
  {
      unsigned i;
@@ -20895,7 +21169,7 @@ index 77efb7c..4c11c1e 100644
  
      for (i = 0; i < n; ++i) {
          /* A ring of what the parser has just seen. A desync reports a byte
-@@ -668,6 +998,33 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+@@ -668,6 +1004,33 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
           * mis-sized upstream - the bytes around it do. */
          gx->recent[gx->recent_at++ & 511u] = data[i];
  
@@ -20929,7 +21203,7 @@ index 77efb7c..4c11c1e 100644
          if (!gx->want && !gx->have) {
              gx->opcode = data[i];
              if (gx->opcode == GX_OP_NOP || gx->opcode == GX_OP_INVL_VC) {
-@@ -685,6 +1042,7 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+@@ -685,6 +1048,7 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
              gx->have = gx->want = 0u;
              continue;
          }
@@ -20937,7 +21211,7 @@ index 77efb7c..4c11c1e 100644
          gx->buf[gx->have++] = data[i];
  
          {
-@@ -723,10 +1081,28 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+@@ -723,10 +1087,28 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
                  continue;
              }
              if (len > sizeof gx->buf) {
@@ -20968,7 +21242,7 @@ index 77efb7c..4c11c1e 100644
                  gx->have = gx->want = 0u;
                  continue;
              }
-@@ -744,6 +1120,19 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+@@ -744,6 +1126,19 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
               * The bytes land in the buffer in the same order either way, so
               * this changes nothing about what is parsed. */
              gx->want = len;
@@ -20988,7 +21262,7 @@ index 77efb7c..4c11c1e 100644
              if (gx->have < len) {
                  unsigned need  = len - gx->have;
                  unsigned avail = n - (i + 1u);
-@@ -756,7 +1145,22 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+@@ -756,7 +1151,22 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
              }
  
              if (gx->have >= len) {
@@ -21012,7 +21286,7 @@ index 77efb7c..4c11c1e 100644
                  gx->have = gx->want = 0u;
  
                  /* Once per COMMAND, which is the granularity that matters:
-@@ -765,15 +1169,276 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
+@@ -765,15 +1175,276 @@ static void feed(MgsGx* gx, const uint8_t* data, unsigned n)
                   * for as long as the list takes - and the engine's lists run
                   * for minutes. The rasteriser's own checks do not help,
                   * because most of that time is spent in this parser. */
@@ -21289,7 +21563,7 @@ index 77efb7c..4c11c1e 100644
  
      /* Display lists nest. Four deep is well past anything a game does and
       * turns a corrupt pointer into a refusal rather than a stack overflow. */
-@@ -906,7 +1571,14 @@ static void run_dl(MgsGx* gx, uint32_t addr, uint32_t size)
+@@ -906,7 +1577,14 @@ static void run_dl(MgsGx* gx, uint32_t addr, uint32_t size)
          desync(gx, "display list is not in mapped memory", GX_OP_CALL_DL, size);
          return;
      }
@@ -21305,7 +21579,7 @@ index 77efb7c..4c11c1e 100644
      ++gx->dl_depth;
      {
          /* A display list is its own stream: a command cannot straddle its
-@@ -922,7 +1594,13 @@ static void run_dl(MgsGx* gx, uint32_t addr, uint32_t size)
+@@ -922,7 +1600,13 @@ static void run_dl(MgsGx* gx, uint32_t addr, uint32_t size)
          memcpy(saved, gx->buf, saved_have);
          gx->have = gx->want = 0u;
  
@@ -21320,7 +21594,7 @@ index 77efb7c..4c11c1e 100644
  
          /* A WELL-FORMED LIST ENDS ON A COMMAND BOUNDARY.
           *
-@@ -934,6 +1612,7 @@ static void run_dl(MgsGx* gx, uint32_t addr, uint32_t size)
+@@ -934,6 +1618,7 @@ static void run_dl(MgsGx* gx, uint32_t addr, uint32_t size)
           * reporting a desync. */
          if (gx->have || gx->want) {
              ++gx->dl_truncated;
@@ -21328,7 +21602,7 @@ index 77efb7c..4c11c1e 100644
              if (gx->trace_desync && gx->dl_truncated <= 2u) {
                  unsigned k;
                  fprintf(stderr, "[gx] display list 0x%08X/%u ended mid-command:"
-@@ -963,6 +1642,8 @@ static void run_dl(MgsGx* gx, uint32_t addr, uint32_t size)
+@@ -963,6 +1648,8 @@ static void run_dl(MgsGx* gx, uint32_t addr, uint32_t size)
          gx->want = saved_want;
      }
      --gx->dl_depth;
@@ -21337,7 +21611,7 @@ index 77efb7c..4c11c1e 100644
  }
  
  void mgs_gx_write(MgsGx* gx, uint32_t value, unsigned size)
-@@ -1019,6 +1700,535 @@ void mgs_gx_write_bytes(MgsGx* gx, const uint8_t* data, unsigned n)
+@@ -1019,6 +1706,535 @@ void mgs_gx_write_bytes(MgsGx* gx, const uint8_t* data, unsigned n)
  unsigned mgs_gx_decode_vertex(const MgsGx* gx, const MgsGxVertexFormat* f,
                                const uint8_t* data, unsigned n, MgsGxVertex* v);
  
@@ -21873,7 +22147,7 @@ index 77efb7c..4c11c1e 100644
  /* Expand whatever the game sent into triangles.
   *
   * Strips, fans and quads are conveniences for the game and a liability for
-@@ -1030,19 +2240,60 @@ unsigned mgs_gx_decode_vertex(const MgsGx* gx, const MgsGxVertexFormat* f,
+@@ -1030,19 +2246,60 @@ unsigned mgs_gx_decode_vertex(const MgsGx* gx, const MgsGxVertexFormat* f,
   */
  static void emit_primitive(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned len)
  {
@@ -21940,7 +22214,7 @@ index 77efb7c..4c11c1e 100644
  
      /* The last draws, for the desync report: opcode, how many vertices the
       * stream said, and how big we believed each one was. A body that is not a
-@@ -1076,18 +2327,102 @@ static void emit_primitive(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned
+@@ -1076,18 +2333,102 @@ static void emit_primitive(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned
          }
          fprintf(stderr, "\n");
      }
@@ -22047,7 +22321,7 @@ index 77efb7c..4c11c1e 100644
              desync(gx, "vertex decoded to a different size", op, used);
              return;
          }
-@@ -1095,32 +2430,36 @@ static void emit_primitive(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned
+@@ -1095,32 +2436,36 @@ static void emit_primitive(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned
          ++gx->vertices;
  
          if (!gx->triangle) continue;
@@ -22094,7 +22368,7 @@ index 77efb7c..4c11c1e 100644
                  break;
  
              case GX_PRIM_QUADS:
-@@ -1132,20 +2471,35 @@ static void emit_primitive(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned
+@@ -1132,20 +2477,35 @@ static void emit_primitive(MgsGx* gx, uint8_t op, const uint8_t* body, unsigned
                   * the rasteriser silently discards as zero-area. Half of
                   * every quad then disappears, and the half that survives
                   * looks correct. */
@@ -22135,7 +22409,7 @@ index 77efb7c..4c11c1e 100644
  }
  
  int mgs_gx_take_copy(MgsGx* gx, uint32_t* cmd)
-@@ -1153,6 +2507,7 @@ int mgs_gx_take_copy(MgsGx* gx, uint32_t* cmd)
+@@ -1153,6 +2513,7 @@ int mgs_gx_take_copy(MgsGx* gx, uint32_t* cmd)
      if (!gx || !(gx->copy_pending & 0x80000000u)) return 0;
      if (cmd) *cmd = gx->copy_pending & 0x00FFFFFFu;
      gx->copy_pending = 0u;
@@ -22143,7 +22417,7 @@ index 77efb7c..4c11c1e 100644
      return 1;
  }
  
-@@ -1170,3 +2525,108 @@ int mgs_gx_take_draw_done(MgsGx* gx)
+@@ -1170,3 +2531,108 @@ int mgs_gx_take_draw_done(MgsGx* gx)
      }
      return 0;
  }
@@ -23212,7 +23486,7 @@ index 0000000..c792f61
 +}
 +#endif
 diff --git a/runtime/gx/raster.c b/runtime/gx/raster.c
-index 910f00b..dd3ce51 100644
+index 910f00b..6e1b254 100644
 --- a/runtime/gx/raster.c
 +++ b/runtime/gx/raster.c
 @@ -2,16 +2,87 @@
@@ -24282,7 +24556,7 @@ index 910f00b..dd3ce51 100644
      o.x = a->x + (b->x - a->x) * t;
      o.y = a->y + (b->y - a->y) * t;
      o.z = a->z + (b->z - a->z) * t;
-@@ -777,166 +1706,2504 @@ static void tally_fold(MgsGxRaster* r, const MgsRasterTally* t)
+@@ -777,166 +1706,2513 @@ static void tally_fold(MgsGxRaster* r, const MgsRasterTally* t)
      for (i = 0; i < 20u; ++i) r->black_over_lit_x[i] += t->black_over_lit_x[i];
  }
  
@@ -25073,7 +25347,10 @@ index 910f00b..dd3ce51 100644
 +        if (!(wx != 0.0f && wy != 0.0f)) return gpuv_keep(GPV_VP_UNSET);   /* also NaN */
 +        wz = f_from_bits(gx->viewport[2]);
 +        oz = f_from_bits(gx->viewport[5]);
-+        /* FASE 192: a slice of the depth range (oz > wz > 0: the 3D models of the HUD, ~5000 vertices per image projected on the CPU).
++        /* FASE 203: the range the game really uses is the other way round (scale 102 * 2^24, offset 2^24: near -101, far 1), so
++         * FASE 192 never acted. Both are accepted now; for scale > offset the vertex shader holds the depth at 0 as the CPU path
++         * does (zg < 0 -> 0), instead of letting the hardware clip there.
++         * FASE 192: a slice of the depth range (oz > wz > 0: the 3D models of the HUD, ~5000 vertices per image projected on the CPU).
 +         * The vertex shader already does cz * wz + oz * cw; only the near plane differs (the GPU clips at depth 0, a little before
 +         * it), which matters to nothing that does not cross the eye. config/no_depth_slice = as before. */
 +        if (!(oz == wz && wz > 0.0f)) {
@@ -25082,9 +25359,9 @@ index 910f00b..dd3ce51 100644
 +            for (k = 0; k < nseen && !(seen[k][0] == wz && seen[k][1] == oz); ++k) {}
 +            if (k == nseen && nseen < 12u) {
 +                seen[nseen][0] = wz; seen[nseen++][1] = oz;
-+                fprintf(stderr, "[gpuv] depth slice scale=%.1f offset=%.1f: %s\n", (double)wz, (double)oz, slice && wz > 0.0f && oz > wz && oz <= 16777216.0f ? "GPU" : "CPU");
++                fprintf(stderr, "[gpuv] depth slice scale=%.1f offset=%.1f: %s\n", (double)wz, (double)oz, slice && wz > 0.0f && wz <= 1.0e12f && oz > 0.0f && oz <= 16777216.0f ? "GPU" : "CPU");
 +            }
-+            if (!(slice && wz > 0.0f && oz > wz && oz <= 16777216.0f)) return gpuv_keep(GPV_DEPTH_RANGE);
++            if (!(slice && wz > 0.0f && wz <= 1.0e12f && oz > 0.0f && oz <= 16777216.0f)) return gpuv_keep(GPV_DEPTH_RANGE);
 +        }
 +    }
 +    if (!mgs_gpu_scissor_on()) return gpuv_keep(GPV_NO_SCISSOR);
@@ -26071,7 +26348,11 @@ index 910f00b..dd3ce51 100644
 +static void gpv_pass_prim(MgsGx* gx, const MgsGxVtxPlan* plan, const uint8_t* data, unsigned vsize, unsigned n)
 +{
 +    static unsigned tick;
-+    const unsigned color = (mgs_bp_get(&gx->bp, 0x41u) >> 3) & 1u;
++    unsigned color;
++#ifdef __SWITCH__
++    { extern int mgs_diag_on; if (!mgs_diag_on) return; }   /* FASE 202: a measurement of the Fase 189, only with the log on */
++#endif
++    color = (mgs_bp_get(&gx->bp, 0x41u) >> 3) & 1u;
 +    ++s_gp_cur.p[(gx->vcd_lo & 1u) | (color ? 0u : 2u)];
 +    if (++tick >= 61u) {
 +        unsigned i, nn = n < 96u ? n : 96u, all = 63u, bad = 0u;
@@ -26887,6 +27168,8 @@ index 910f00b..dd3ce51 100644
 +                (unsigned long long)((f9[8] - p_f49[8]) / 1000000u), (unsigned long long)((f9[9] - p_f49[9]) / 1000000u),
 +                (unsigned long long)(f9[11] - p_f49[11]),
 +                (unsigned)((f9[12] >> 2) & 1u), (unsigned long long)(f9[10] - p_f49[10]));
++        fprintf(stderr, "[fase197] 5s seq tokens lazy=%llu | segment waits skipped=%llu blocking=%llu\n",
++                (unsigned long long)(f9[13] - p_f49[13]), (unsigned long long)(f9[14] - p_f49[14]), (unsigned long long)(f9[15] - p_f49[15]));
 +        for (i = 0; i < 16u; ++i) p_f49[i] = f9[i];
 +        p_mh = mh; p_mm = mm;
 +#undef R_
@@ -26918,7 +27201,7 @@ index 910f00b..dd3ce51 100644
  void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                           const MgsGxVertex* b, const MgsGxVertex* c)
  {
-@@ -998,6 +4265,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -998,6 +4274,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
      float sx[3], sy[3], sz[3], iw[3];
      float minx, maxx, miny, maxy, area;
      int x0, x1, y0, y1, px, py;
@@ -26926,7 +27209,7 @@ index 910f00b..dd3ce51 100644
      unsigned i;
  
      if (!r || !r->efb) return;
-@@ -1091,6 +4359,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1091,6 +4368,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
       * is the remaining thing that maps clip space onto pixels differently for
       * different passes, so what matters is whether the 2D pass sets its own -
       * and a histogram of distinct viewports answers that in one run. */
@@ -26934,7 +27217,7 @@ index 910f00b..dd3ce51 100644
      {
          unsigned k;
          uint32_t half_w = gx->viewport[0], ox = gx->viewport[3];
-@@ -1119,17 +4388,101 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1119,17 +4397,101 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
       * here costs one volatile read per triangle and makes the difference
       * between a process that reports what it drew and one that has to be
       * killed with nothing printed. */
@@ -27037,7 +27320,7 @@ index 910f00b..dd3ce51 100644
  
      /* NEAR-PLANE CLIPPING, instead of dropping the triangle whole.
       *
-@@ -1150,6 +4503,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1150,6 +4512,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
       * The clip plane sits ABOVE the rejection threshold (0.001 against
       * 0.0001) so a vertex produced here always passes the test below, and
       * the recursion is one level deep and cannot repeat. */
@@ -27045,7 +27328,7 @@ index 910f00b..dd3ce51 100644
      {
          /* THE RECURSION HAS TO BE BOUNDED, and the first version was not.
           *
-@@ -1170,9 +4524,17 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1170,9 +4533,17 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
  
          for (i = 0; i < 3u; ++i) {
              float view[3], clipv[3];
@@ -27066,7 +27349,7 @@ index 910f00b..dd3ce51 100644
              memcpy(kept_view[i], view, sizeof view);
              memcpy(kept_clip[i], clipv, sizeof clipv);
              kept_w[i] = wv[i];
-@@ -1194,6 +4556,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1194,6 +4565,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
          }
          if (before_near == 3u && behind < 3u) {
              ++r->clipped; ++r->near_plane_rejected;
@@ -27074,7 +27357,7 @@ index 910f00b..dd3ce51 100644
              return;
          }
          if (behind == 3u) {
-@@ -1245,6 +4608,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1245,6 +4617,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                  while (m >= 1.0f && b2 < 15u) { m /= 8.0f; ++b2; }
                  ++r->behind_mag[b2];
              }
@@ -27082,7 +27365,7 @@ index 910f00b..dd3ce51 100644
              return;
          }
          /* A PIECE THIS CLIP PRODUCED. Its new vertices sit on z + w = 0 in
-@@ -1254,10 +4618,17 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1254,10 +4627,17 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
           * clamps it. Only a vertex that is genuinely behind the eye is
           * refused, and that means the arithmetic disagreed with itself. */
          if (depth >= 1) {
@@ -27102,7 +27385,7 @@ index 910f00b..dd3ce51 100644
              /* ONE CLIP, AGAINST THE NEAR PLANE, WHETHER OR NOT A VERTEX IS
               * BEHIND THE EYE.
               *
-@@ -1286,7 +4657,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1286,7 +4666,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                      float t = di / (di - dj);
                      if (t < 0.0f) t = 0.0f;
                      if (t > 1.0f) t = 1.0f;
@@ -27111,7 +27394,7 @@ index 910f00b..dd3ce51 100644
                  }
              }
              ++r->near_plane_clipped;
-@@ -1299,7 +4670,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1299,7 +4679,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
              --depth;
              return;
          }
@@ -27120,7 +27403,7 @@ index 910f00b..dd3ce51 100644
              MgsGxVertex poly[4];
              unsigned n = 0u;
              for (i = 0; i < 3u; ++i) {
-@@ -1311,7 +4682,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1311,7 +4691,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                      float t = (d != 0.0f) ? (near_w - wv[i]) / d : 0.0f;
                      if (t < 0.0f) t = 0.0f;
                      if (t > 1.0f) t = 1.0f;
@@ -27129,7 +27412,7 @@ index 910f00b..dd3ce51 100644
                  }
              }
              ++r->near_clipped;
-@@ -1326,7 +4697,45 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1326,7 +4706,45 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
          }
      }
  
@@ -27176,7 +27459,7 @@ index 910f00b..dd3ce51 100644
          const float* view = kept_view[i];
          const float* clip = kept_clip[i];
          float w = kept_w[i];
-@@ -1337,6 +4746,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1337,6 +4755,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
           * straddles the camera rather than drawing it inside out. */
          if (w <= 0.0001f) {
              ++r->clipped;
@@ -27184,7 +27467,7 @@ index 910f00b..dd3ce51 100644
              if (r->trace && r->clipped < r->trace_limit)
                  fprintf(stderr, "[raster] behind eye: v=(%.3f %.3f %.3f) "
                                  "view=(%.3f %.3f %.3f) w=%.4f mtx=%u ortho=%u\n",
-@@ -1350,6 +4760,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1350,6 +4769,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
          to_screen(r, gx, clip, w, &sx[i], &sy[i], &sz[i]);
      }
  
@@ -27192,7 +27475,7 @@ index 910f00b..dd3ce51 100644
      {
          float vp_hw;
          memcpy(&vp_hw, &gx->viewport[0], sizeof vp_hw);
-@@ -1365,6 +4776,16 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1365,6 +4785,16 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
      }
  
      area = edge(sx[0], sy[0], sx[1], sy[1], sx[2], sy[2]);
@@ -27209,7 +27492,7 @@ index 910f00b..dd3ce51 100644
      if (r->trace && r->drawn + r->clipped < r->trace_limit)
          fprintf(stderr, "[raster] screen: (%.1f,%.1f) (%.1f,%.1f) (%.1f,%.1f) "
                          "area=%.1f vp=(%.1f %.1f %.1f / %.1f %.1f %.1f)\n",
-@@ -1372,7 +4793,11 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1372,7 +4802,11 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                  f_from_bits(gx->viewport[0]), f_from_bits(gx->viewport[1]),
                  f_from_bits(gx->viewport[2]), f_from_bits(gx->viewport[3]),
                  f_from_bits(gx->viewport[4]), f_from_bits(gx->viewport[5]));
@@ -27222,7 +27505,7 @@ index 910f00b..dd3ce51 100644
  
      /* Back-face culling, by the sign of the signed area. */
      /* BACK-FACE CULLING, which never ran.
-@@ -1391,8 +4816,10 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1391,8 +4825,10 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
       * back through the viewport, whose height is negative in the usual
       * case), inverted when the viewport height is positive. Mode 1 culls
       * what that test calls front-facing, mode 2 back-facing, 3 everything. */
@@ -27233,7 +27516,7 @@ index 910f00b..dd3ce51 100644
          if (cm) {
              float vwx = f_from_bits(gx->viewport[0]);
              float vwy = f_from_bits(gx->viewport[1]);
-@@ -1403,14 +4830,24 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1403,14 +4839,24 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
              backface = det_ndc <= 0.0f;
              if (vwy > 0.0f) backface = !backface;
              if (cm == 3u || (cm == 1u && !backface) || (cm == 2u && backface)) {
@@ -27261,7 +27544,7 @@ index 910f00b..dd3ce51 100644
          if (sx[i] < minx) minx = sx[i];
          if (sx[i] > maxx) maxx = sx[i];
          if (sy[i] < miny) miny = sy[i];
-@@ -1427,9 +4864,9 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1427,9 +4873,9 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
       *
       * Counted by where the box sits relative to the viewport, which is the
       * only distinction that matters here. */
@@ -27273,7 +27556,7 @@ index 910f00b..dd3ce51 100644
          if (maxx < 0.0f || minx > (float)r->width ||
              maxy < 0.0f || miny > (float)r->height)
              ++r->untex_offscreen;
-@@ -1440,6 +4877,24 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1440,6 +4886,24 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
              ++r->untex_straddle;
      }
  
@@ -27298,7 +27581,7 @@ index 910f00b..dd3ce51 100644
      x0 = (int)minx; x1 = (int)maxx + 1;
      y0 = (int)miny; y1 = (int)maxy + 1;
      if (x0 < 0) x0 = 0;
-@@ -1458,6 +4913,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1458,6 +4922,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
       * same bias again. Both halves are needed: a pass that moves its viewport
       * moves the scissor with it, so honouring one without the other clips
       * against a rectangle that is in the right shape and the wrong place. */
@@ -27306,7 +27589,7 @@ index 910f00b..dd3ce51 100644
      {
          uint32_t tl  = mgs_bp_get(&gx->bp, BP_SCISSOR_TL);
          uint32_t br  = mgs_bp_get(&gx->bp, BP_SCISSOR_BR);
-@@ -1484,6 +4940,12 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1484,6 +4949,12 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
              r->scissor_box[0] = sl; r->scissor_box[1] = st;
              r->scissor_box[2] = sr; r->scissor_box[3] = sb;
              r->scissor_seen = 1;
@@ -27319,7 +27602,7 @@ index 910f00b..dd3ce51 100644
              if (sl > x0) x0 = sl;
              if (st > y0) y0 = st;
              if (sr < x1) x1 = sr;
-@@ -1491,9 +4953,14 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1491,9 +4962,14 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
          }
      }
  
@@ -27335,7 +27618,7 @@ index 910f00b..dd3ce51 100644
  
      /* The texture for stage zero. Resolving it once per triangle rather than
       * once per pixel is the difference between a cache lookup and a hash of
-@@ -1539,7 +5006,10 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1539,7 +5015,10 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
               * stay empty otherwise: 2,491,121 of 2,491,185 triangles in a
               * boot are single-stage and must not pay for this. */
              stage_n = 0u;
@@ -27347,7 +27630,7 @@ index 910f00b..dd3ce51 100644
                  unsigned k, lim = n > 8u ? 8u : n;
                  int any_extra = 0;
                  for (k = 0; k < lim; ++k) {
-@@ -1549,7 +5019,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1549,7 +5028,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                      stage_coord[k] = ck;
                      stage_ws[k] = 0u; stage_wt[k] = 0u; stage_bil[k] = 0u;
                      if (!onk) continue;
@@ -27356,7 +27639,7 @@ index 910f00b..dd3ce51 100644
                      if (stage_tex[k]) {
                          unsigned ws2, wt2; int bi2;
                          texture_wrap(&gx->bp, mk, &ws2, &wt2, &bi2);
-@@ -1559,7 +5029,9 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1559,7 +5038,9 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                      }
                  }
                  /* Nothing gained if only stage zero ever binds one. */
@@ -27367,7 +27650,7 @@ index 910f00b..dd3ce51 100644
              }
          }
  
-@@ -1647,7 +5119,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1647,7 +5128,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                  }
              }
  
@@ -27376,7 +27659,7 @@ index 910f00b..dd3ce51 100644
              if (!tex) ++r->tex_bind_failed;
  
              /* WHICH TEXTURE IS NOISE AT THE MOMENT IT IS SAMPLED?
-@@ -1670,13 +5142,13 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1670,13 +5151,13 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
               * This used to scan the whole bound texture at this point, on
               * every textured triangle - see MgsTexture::rough for what that
               * cost and why it moved to the decode. */
@@ -27392,7 +27675,7 @@ index 910f00b..dd3ce51 100644
                  unsigned i2 = r->drawlog_at & 63u;
                  r->drawlog_addr[i2] = tex->addr;
                  r->drawlog_w[i2] = (uint16_t)tex->width;
-@@ -1956,6 +5428,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -1956,6 +5437,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
       * over millions of small ones, the batch has to be divided instead, which
       * is a far larger change. Bucket each triangle's bounding-box area by
       * power of two so the answer is measured rather than assumed. */
@@ -27400,7 +27683,7 @@ index 910f00b..dd3ce51 100644
      {
          unsigned area = (unsigned)((x1 - x0) * (y1 - y0));
          unsigned b = 0;
-@@ -2078,7 +5551,14 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -2078,7 +5560,14 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
          unsigned unit_of_stage[16];
          unsigned unit_coord[MGS_GPU_TEX_UNITS];
          unsigned units = 0u;
@@ -27415,7 +27698,7 @@ index 910f00b..dd3ce51 100644
  
          /* WHICH TEXTURE EACH STAGE SAMPLES, resolved into at most four
           * units.
-@@ -2137,15 +5617,146 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -2137,15 +5626,146 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
              unit_coord[0] = tex_coord;
              units = 1u;
          }
@@ -27564,7 +27847,7 @@ index 910f00b..dd3ce51 100644
              uint32_t col = vin[k]->color[0];
              gv[k].x = ndx * w1;
              gv[k].y = ndy * w1;
-@@ -2171,13 +5782,31 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -2171,13 +5791,31 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                  float zg = sz[k];
                  if (zg < 0.0f) zg = 0.0f;
                  if (zg > 16777215.0f) zg = 16777215.0f;
@@ -27601,7 +27884,7 @@ index 910f00b..dd3ce51 100644
              {   /* One set of coordinates per unit, each read from the
                   * generator that unit's stage named. */
                  unsigned u;
-@@ -2188,6 +5817,26 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -2188,6 +5826,26 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                      gv[k].uv[u][1] = have ? vin[k]->v[c] : 0.0f;
                  }
              }
@@ -27628,7 +27911,7 @@ index 910f00b..dd3ce51 100644
          }
          {   /* The draw state the game asked for, which the pipeline has
               * to bake in. Leaving it out drew everything opaque with one
-@@ -2220,6 +5869,22 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -2220,6 +5878,22 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                          s_tev_block.unit[st][0] = v;
                          changed = 1;
                      }
@@ -27651,7 +27934,7 @@ index 910f00b..dd3ce51 100644
                  }
                  if (changed) {
                      s_tev_block.ctl[2] = has;
-@@ -2227,6 +5892,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -2227,6 +5901,7 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
                      s_tev_hash = tev_block_hash(&s_tev_block);
                  }
              }
@@ -27659,7 +27942,7 @@ index 910f00b..dd3ce51 100644
              memset(&st, 0, sizeof st);
              st.blend_enable = (r->blend_enable && !r->blend_noop) ? 1u : 0u;
              st.blend_src = (unsigned char)r->blend_src;
-@@ -2237,6 +5903,70 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
+@@ -2237,6 +5912,70 @@ void mgs_raster_triangle(MgsGx* gx, const MgsGxVertex* a,
              st.depth_func = (unsigned char)r->depth_func;
              st.colour_write = r->color_update ? 1u : 0u;
              st.alpha_write = r->alpha_update ? 1u : 0u;
@@ -30686,7 +30969,7 @@ index 348973c..d5bba83 100644
  /* --- cache control: genuinely nothing to do ----------------------------- */
  
 diff --git a/runtime/platform/exi_card.c b/runtime/platform/exi_card.c
-index 95a27d6..d57d512 100644
+index 95a27d6..cd7b401 100644
 --- a/runtime/platform/exi_card.c
 +++ b/runtime/platform/exi_card.c
 @@ -180,7 +180,7 @@ static void format_card(MgsExiCard* c, unsigned mbit, const uint8_t* flash_id)
@@ -30714,7 +30997,7 @@ index 95a27d6..d57d512 100644
      if (f) {
          fseek(f, 0, SEEK_END);
          have = ftell(f);
-@@ -251,6 +260,12 @@ int mgs_exi_card_init(MgsExiCard* c, const char* path, unsigned mbit,
+@@ -251,10 +260,22 @@ int mgs_exi_card_init(MgsExiCard* c, const char* path, unsigned mbit,
              }
              fprintf(stderr, "[card] %s is not a card this machine can read "
                              "- reformatting\n", c->path);
@@ -30727,7 +31010,17 @@ index 95a27d6..d57d512 100644
          } else {
              fclose(f);
              fprintf(stderr, "[card] %s is %ld bytes, not %u - reformatting\n",
-@@ -273,21 +288,65 @@ void mgs_exi_card_free(MgsExiCard* c)
+                     c->path, have, c->size);
++            {   /* FASE 201: a file of another size is kept too, never formatted over */
++                char bad[sizeof c->path + 8];
++                snprintf(bad, sizeof bad, "%s.bad", c->path);
++                remove(bad);
++                rename(c->path, bad);
++            }
+         }
+     }
+ 
+@@ -273,21 +294,70 @@ void mgs_exi_card_free(MgsExiCard* c)
      c->image = NULL;
  }
  
@@ -30742,7 +31035,12 @@ index 95a27d6..d57d512 100644
 +    size_t w;
 +    static int busy;   /* the exit flush and the autosave thread never overlap */
 +    int ok = 0;
-+    while (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) { }
++    while (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) {
++#ifdef __SWITCH__
++        extern void svcSleepThread(long long nano);   /* FASE 202: give the core to the other writer instead of spinning */
++        svcSleepThread(1000000ll);
++#endif
++    }
 +    snprintf(tmp, sizeof tmp, "%s.tmp", path);
 +    f = fopen(tmp, "wb");
 +    if (f) {
@@ -30798,7 +31096,7 @@ index 95a27d6..d57d512 100644
  void mgs_exi_card_select(MgsExiCard* c, int asserted)
  {
      if (!c) return;
-@@ -300,7 +359,7 @@ void mgs_exi_card_select(MgsExiCard* c, int asserted)
+@@ -300,7 +370,7 @@ void mgs_exi_card_select(MgsExiCard* c, int asserted)
              if (n > sizeof c->program) n = sizeof c->program;
              if (c->address + n <= c->size) {
                  memcpy(c->image + c->address, c->program, n);
@@ -30807,7 +31105,7 @@ index 95a27d6..d57d512 100644
              }
              if (c->irq_enabled) c->irq_pending = 1u;
          }
-@@ -418,7 +477,7 @@ void mgs_exi_card_byte(MgsExiCard* c, uint8_t* byte)
+@@ -418,7 +488,7 @@ void mgs_exi_card_byte(MgsExiCard* c, uint8_t* byte)
          if (c->position == 2u) {
              uint32_t a = c->address & (c->size - 1u);
              uint32_t n = MGS_CARD_SECTOR;
@@ -30869,7 +31167,7 @@ index 8299eb8..30a5b28 100644
          MgsJob job;
  
 diff --git a/runtime/platform/mmio.c b/runtime/platform/mmio.c
-index 39ea253..8f1f8d8 100644
+index 39ea253..6556473 100644
 --- a/runtime/platform/mmio.c
 +++ b/runtime/platform/mmio.c
 @@ -57,8 +57,23 @@ static unsigned vi_format(const MgsMmio* m)
@@ -30896,7 +31194,80 @@ index 39ea253..8f1f8d8 100644
      return (m && vi_format(m) == VI_DCR_FMT_PAL) ? VI_FIELD_TICKS_PAL
                                                   : VI_FIELD_TICKS_NTSC;
  }
-@@ -317,10 +332,13 @@ static void exi_transfer(MgsMmio* m, unsigned chan, uint32_t cr)
+@@ -188,14 +203,19 @@ static void exi_set_reg(MgsMmio* m, uint32_t off, uint32_t v)
+ /* One byte to whichever device chip select names. Channel 0 carries the
+  * memory card on select 0 and the clock and settings on select 1; select 2
+  * is the AD16 debug device, which nothing here provides. */
+-static void exi_byte(MgsMmio* m, uint8_t* b)
++static void exi_byte(MgsMmio* m, unsigned chan, uint8_t* b)
+ {
++    if (chan == 1u) {   /* FASE 200: slot B is the only device of channel 1 */
++        if ((m->exi_cs_b & 1u) && m->card_b_ready) mgs_exi_card_byte(&m->card_b, b);
++        return;
++    }
+     if ((m->exi_cs & 1u) && m->card_ready) mgs_exi_card_byte(&m->card, b);
+     else if (m->exi_cs & 2u)               mgs_exi_ipl_byte(&m->ipl, b);
+ }
+ 
+-static int exi_has_device(const MgsMmio* m)
++static int exi_has_device(const MgsMmio* m, unsigned chan)
+ {
++    if (chan == 1u) return (m->exi_cs_b & 1u) && m->card_b_ready;
+     return ((m->exi_cs & 1u) && m->card_ready) || (m->exi_cs & 2u) != 0u;
+ }
+ 
+@@ -207,12 +227,13 @@ static void exi_transfer(MgsMmio* m, unsigned chan, uint32_t cr)
+     unsigned i;
+ 
+     ++m->exi_transfers;
+-    /* Only slot A carries a card, and only while it is the selected device. */
+-    if (chan != 0u || !exi_has_device(m)) {
++    /* Slot A on channel 0, slot B on channel 1 (FASE 200), and only while it is the selected device. */
++    const MgsExiCard* tc = chan == 1u ? &m->card_b : &m->card;
++    if (chan > 1u || !exi_has_device(m, chan)) {
+         if (m->trace_exi && m->exi_traced < 400u) {
+             ++m->exi_traced;
+             fprintf(stderr, "[exi] DROPPED: chan %u cs %u rw %u len %u "
+-                            "(no device there)\n", chan, m->exi_cs, rw, tlen);
++                            "(no device there)\n", chan, chan == 1u ? m->exi_cs_b : m->exi_cs, rw, tlen);
+         }
+         return;
+     }
+@@ -224,13 +245,13 @@ static void exi_transfer(MgsMmio* m, unsigned chan, uint32_t cr)
+         if (m->trace_exi && m->exi_traced < 400u) {
+             ++m->exi_traced;
+             fprintf(stderr, "[exi] dma rw=%u len=%u -> 0x%08X (cmd 0x%02X)\n",
+-                    rw, len, mar, m->card.command);
++                    rw, len, mar, tc->command);
+         }
+         for (i = 0u; i < len; ++i) {
+             uint8_t b = 0xFFu;
+             uint32_t a = guest_from_phys26(mar + i);
+             if (rw == 1u && m->exi_mem) b = guest_read8(m->exi_mem, a);
+-            exi_byte(m, &b);
++            exi_byte(m, chan, &b);
+             if (rw == 0u && m->exi_mem) guest_write8(m->exi_mem, a, b);
+         }
+         return;
+@@ -242,7 +263,7 @@ static void exi_transfer(MgsMmio* m, unsigned chan, uint32_t cr)
+         for (i = 0u; i < tlen; ++i) {
+             unsigned sh = 24u - i * 8u;
+             uint8_t  b  = (rw == 0u) ? 0xFFu : (uint8_t)(data >> sh);
+-            exi_byte(m, &b);
++            exi_byte(m, chan, &b);
+             out |= (uint32_t)b << sh;
+         }
+         if (rw != 1u) exi_set_reg(m, base + EXI_DATA, out);
+@@ -250,7 +271,7 @@ static void exi_transfer(MgsMmio* m, unsigned chan, uint32_t cr)
+             ++m->exi_traced;
+             fprintf(stderr, "[exi] imm rw=%u len=%u  in 0x%08X -> out 0x%08X  "
+                             "(pos now %u, cmd 0x%02X)\n",
+-                    rw, tlen, data, out, m->card.position, m->card.command);
++                    rw, tlen, data, out, tc->position, tc->command);
+         }
+     }
+ }
+@@ -317,10 +338,13 @@ static void exi_transfer(MgsMmio* m, unsigned chan, uint32_t cr)
  #define AR_DMA_ARADDR      0x24u   /* ARAM address */
  #define AR_DMA_CNT         0x28u   /* length, and writing it starts the DMA */
  
@@ -30910,7 +31281,7 @@ index 39ea253..8f1f8d8 100644
  
      /* Values hardware presents after reset, so the SDK's first reads see what
       * it expects rather than zeros it has to interpret. */
-@@ -390,10 +408,67 @@ static uint8_t* at(MgsMmio* m, uint32_t addr)
+@@ -390,10 +414,67 @@ static uint8_t* at(MgsMmio* m, uint32_t addr)
  
  static void si_consume_read(MgsMmio* m, uint32_t addr);
  
@@ -30979,7 +31350,7 @@ index 39ea253..8f1f8d8 100644
      uint8_t* p = at(m, addr);
      uint32_t v = 0u;
      unsigned i;
-@@ -632,6 +707,10 @@ static void vi_refresh_line(MgsMmio* m)
+@@ -632,6 +713,10 @@ static void vi_refresh_line(MgsMmio* m)
  #define SI_CHAN_INBUFH  0x04u
  #define SI_CHAN_INBUFL  0x08u
  
@@ -30990,7 +31361,7 @@ index 39ea253..8f1f8d8 100644
  static uint32_t si_reg(const MgsMmio* m, uint32_t off)
  {
      const uint8_t* p = &m->regs[(MMIO_SI - MMIO_BASE) + off];
-@@ -666,7 +745,7 @@ static int si_reply(MgsMmio* m, unsigned chan, uint8_t cmd, unsigned inlen)
+@@ -666,7 +751,7 @@ static int si_reply(MgsMmio* m, unsigned chan, uint8_t cmd, unsigned inlen)
      uint8_t buf[16];
      unsigned n = 0u, i;
  
@@ -30999,7 +31370,7 @@ index 39ea253..8f1f8d8 100644
  
      switch (cmd) {
          case 0x00u:                    /* type and status */
-@@ -686,6 +765,7 @@ static int si_reply(MgsMmio* m, unsigned chan, uint8_t cmd, unsigned inlen)
+@@ -686,6 +771,7 @@ static int si_reply(MgsMmio* m, unsigned chan, uint8_t cmd, unsigned inlen)
              buf[0] = (uint8_t)(m->pad_buttons >> 8);
              buf[1] = (uint8_t)(m->pad_buttons);
              if (cmd == 0x40u) {
@@ -31007,7 +31378,7 @@ index 39ea253..8f1f8d8 100644
                  buf[2] = m->pad_stick_x; buf[3] = m->pad_stick_y;
                  buf[4] = m->pad_sub_x;   buf[5] = m->pad_sub_y;
                  buf[6] = m->pad_trig_l;  buf[7] = m->pad_trig_r;
-@@ -704,6 +784,7 @@ static int si_reply(MgsMmio* m, unsigned chan, uint8_t cmd, unsigned inlen)
+@@ -704,6 +790,7 @@ static int si_reply(MgsMmio* m, unsigned chan, uint8_t cmd, unsigned inlen)
  
      if (n > inlen) n = inlen;
      for (i = 0; i < n; ++i) io[i] = buf[i];
@@ -31015,7 +31386,7 @@ index 39ea253..8f1f8d8 100644
      return 1;
  }
  
-@@ -863,6 +944,18 @@ void mgs_mmio_write(MgsMmio* m, uint32_t addr, uint32_t value, unsigned size)
+@@ -863,6 +950,18 @@ void mgs_mmio_write(MgsMmio* m, uint32_t addr, uint32_t value, unsigned size)
           * on one of those writes a framebuffer over the game's memory. */
          m->wgpipe_bytes += size;
          if (size < 16u) ++m->wgpipe_by_size[size];
@@ -31034,7 +31405,7 @@ index 39ea253..8f1f8d8 100644
          if (m->fifo_sink) m->fifo_sink(m->fifo_user, value, size);
          return;
      }
-@@ -884,6 +977,8 @@ void mgs_mmio_write(MgsMmio* m, uint32_t addr, uint32_t value, unsigned size)
+@@ -884,6 +983,8 @@ void mgs_mmio_write(MgsMmio* m, uint32_t addr, uint32_t value, unsigned size)
      if (!p) return;
      for (i = 0; i < size; ++i)
          p[i] = (uint8_t)(value >> (8u * (size - 1u - i)));
@@ -31043,7 +31414,32 @@ index 39ea253..8f1f8d8 100644
  
      /* THE DSP CONSUMES A MESSAGE THE MOMENT IT IS SENT.
       *
-@@ -1229,6 +1324,19 @@ void mgs_mmio_set_pad_analog(MgsMmio* m, uint8_t sx, uint8_t sy,
+@@ -1083,6 +1184,24 @@ void mgs_mmio_write(MgsMmio* m, uint32_t addr, uint32_t value, unsigned size)
+                 exi_refresh_line(m);
+ 
+             }
++            /* FASE 200: slot B. Channel 1 has the card on select 0 and nothing else; without a card in it the
++             * channel is left exactly as it was before (no chip select, no EXT, flags untouched). */
++            if (within == EXI_CSR && chan == 1u && m->card_b_ready) {
++                uint8_t cs = (uint8_t)((value >> 7) & 7u);
++                if (cs != m->exi_cs_b) {
++                    m->exi_cs_b = cs;
++                    mgs_exi_card_select(&m->card_b, (cs & 1u) != 0u);
++                    if (m->card_b.irq_pending) {      /* erase/write done */
++                        m->card_b.irq_pending = 0u;
++                        m->exi_exiint[1] = 1u;
++                    }
++                }
++                m->regs[off - within + EXI_CSR + 2u] |= 0x10u;   /* EXT: a card is in the slot */
++                if (value & EXI_TCINT) m->exi_tcint[chan] = 0u;
++                if (value & EXI_EXIINT) m->exi_exiint[chan] = 0u;
++                exi_sync_tcint(m, chan);
++                exi_refresh_line(m);
++            }
+ 
+             if (m->trace_exi && m->exi_traced < 400u && chan < 2u) {
+                 static const char* nm[5] = { "CSR", "MAR", "LEN", "CR ", "DATA" };
+@@ -1229,6 +1348,19 @@ void mgs_mmio_set_pad_analog(MgsMmio* m, uint8_t sx, uint8_t sy,
      m->pad_trig_l = l;   m->pad_trig_r = r;
  }
  
@@ -31063,7 +31459,7 @@ index 39ea253..8f1f8d8 100644
  uint64_t mgs_mmio_field_count(const MgsMmio* m);
  uint64_t mgs_mmio_field_count(const MgsMmio* m) { return m->field_count; }
  
-@@ -1259,6 +1367,39 @@ void mgs_mmio_tick_frame(MgsMmio* m)
+@@ -1259,6 +1391,39 @@ void mgs_mmio_tick_frame(MgsMmio* m)
  }
  
  
@@ -31103,7 +31499,7 @@ index 39ea253..8f1f8d8 100644
  /* Which registers is the guest reading? A stall shows up here as one address
   * with a count orders of magnitude above the rest. */
  void mgs_mmio_report_hot(const MgsMmio* m, unsigned top)
-@@ -1273,6 +1414,10 @@ void mgs_mmio_report_hot(const MgsMmio* m, unsigned top)
+@@ -1273,6 +1438,10 @@ void mgs_mmio_report_hot(const MgsMmio* m, unsigned top)
      unsigned n = (MMIO_END - MMIO_BASE) / 2u, i, k, shown = 0u;
  
      if (!m) return;
@@ -31114,7 +31510,7 @@ index 39ea253..8f1f8d8 100644
      /* The serial interface gets its own line whatever its rank.
       *
       * SI is the controller bus. Whether the game is POLLING it decides a
-@@ -1339,6 +1484,11 @@ uint32_t mgs_mmio_xfb_address(const MgsMmio* m)
+@@ -1339,6 +1508,11 @@ uint32_t mgs_mmio_xfb_address(const MgsMmio* m)
      return 0x80000000u | (addr & 0x03FFFFFFu);   /* physical to cached */
  }
  
@@ -31126,7 +31522,7 @@ index 39ea253..8f1f8d8 100644
  void mgs_mmio_set_fifo_sink(MgsMmio* m, MgsFifoSink sink, void* user)
  {
      if (!m) return;
-@@ -1426,6 +1576,7 @@ uint32_t mgs_mmio_gp_fifo_base(const MgsMmio* m)
+@@ -1426,6 +1600,7 @@ uint32_t mgs_mmio_gp_fifo_base(const MgsMmio* m)
      return as_guest((hi << 16) | lo);
  }
  
@@ -31134,23 +31530,50 @@ index 39ea253..8f1f8d8 100644
  int mgs_mmio_recording(const MgsMmio* m)
  {
      uint32_t cpu = mgs_mmio_cpu_fifo_base(m);
-@@ -1463,6 +1614,11 @@ void mgs_mmio_card_flush(MgsMmio* m)
-     if (m && m->card_ready) mgs_exi_card_flush(&m->card);
+@@ -1458,9 +1633,28 @@ void mgs_mmio_attach_card(MgsMmio* m, GuestMemory* mem, const char* path)
+     if (m->card_ready) m->regs[csr + 2u] |= 0x10u;
  }
  
-+int mgs_mmio_card_autosave(MgsMmio* m)
++/* FASE 200: the second memory card (slot B). Its flash id is the second one of the SRAM (0x20, checksum 0x3B),
++ * which exi_ipl.c already fills. Called after mgs_mmio_attach_card. */
++void mgs_mmio_attach_card_b(MgsMmio* m, const char* path)
 +{
-+    return (m && m->card_ready) ? mgs_exi_card_autosave(&m->card) : 0;
++    uint32_t csr = (MMIO_EXI - MMIO_BASE) + 1u * EXI_CHANNEL_STRIDE + EXI_CSR;
++    if (!m || !path || !path[0]) return;
++    m->card_b_ready = mgs_exi_card_init(&m->card_b, path, 16u, &m->ipl.sram[0x20]);
++    if (m->card_b_ready) m->regs[csr + 2u] |= 0x10u;
++    fprintf(stderr, "[card] slot B: %s (%s)\n", path, m->card_b_ready ? "ready" : "NOT available");
 +}
 +
+ void mgs_mmio_card_flush(MgsMmio* m)
+ {
+     if (m && m->card_ready) mgs_exi_card_flush(&m->card);
++    if (m && m->card_b_ready) mgs_exi_card_flush(&m->card_b);
++}
++
++int mgs_mmio_card_autosave(MgsMmio* m)
++{
++    int r = (m && m->card_ready) ? mgs_exi_card_autosave(&m->card) : 0;
++    if (m && m->card_b_ready) r |= mgs_exi_card_autosave(&m->card_b);   /* FASE 200 */
++    return r;
+ }
+ 
  /* ---- the audio interface's sample counter ------------------------------
-  *
-  * AICR (0xCC006C00) bit 0 runs the interface and bit 1 picks the rate:
 diff --git a/runtime/platform/mmio.h b/runtime/platform/mmio.h
-index 34a6992..07125eb 100644
+index 34a6992..24fc128 100644
 --- a/runtime/platform/mmio.h
 +++ b/runtime/platform/mmio.h
-@@ -87,6 +87,12 @@ typedef struct MgsMmio {
+@@ -67,6 +67,9 @@ typedef struct MgsMmio {
+      * interface rather than by shimming the SDK's CARD API. See exi_card.h
+      * and HANDOFF F166 for why that distinction decides whether it works. */
+     MgsExiCard   card;
++    MgsExiCard   card_b;        /* FASE 200: slot B, EXI channel 1 select 0 */
++    int          card_b_ready;
++    uint8_t      exi_cs_b;      /* channel 1 chip select */
+     GuestMemory* exi_mem;        /* for the card's DMA transfers */
+     int          card_ready;
+     MgsExiIpl    ipl;            /* the clock and the machine's settings */
+@@ -87,6 +90,12 @@ typedef struct MgsMmio {
  
      MgsFifoSink fifo_sink;
      void*       fifo_user;
@@ -31163,7 +31586,7 @@ index 34a6992..07125eb 100644
  
      uint64_t reads, writes;
  
-@@ -156,6 +162,9 @@ typedef struct MgsMmio {
+@@ -156,6 +165,9 @@ typedef struct MgsMmio {
      unsigned si_trace_cap;
      uint64_t si_transfers;   /* serial transfers completed */
      uint64_t si_polls;       /* vblank polls delivered */
@@ -31173,7 +31596,7 @@ index 34a6992..07125eb 100644
      uint16_t pad_buttons;    /* what port 1 is holding down now */
      /* The analog half of the controller's reply, as the SI carries it:
       * raw bytes, sticks centred on 0x80, triggers from 0. The SDK clamps
-@@ -187,6 +196,8 @@ void     mgs_mmio_set_pad(MgsMmio* m, uint16_t buttons);
+@@ -187,6 +199,8 @@ void     mgs_mmio_set_pad(MgsMmio* m, uint16_t buttons);
  void     mgs_mmio_set_pad_analog(MgsMmio* m, uint8_t sx, uint8_t sy,
                                   uint8_t cx, uint8_t cy,
                                   uint8_t l, uint8_t r);
@@ -31182,7 +31605,7 @@ index 34a6992..07125eb 100644
  
  /* A device's interrupt line, not a latch the host owns.
   *
-@@ -211,6 +222,7 @@ void     mgs_mmio_assert_retrace(MgsMmio* m);
+@@ -211,6 +225,7 @@ void     mgs_mmio_assert_retrace(MgsMmio* m);
   * unset, the stream is counted and discarded, which is what happened before
   * there was a renderer. */
  void     mgs_mmio_set_fifo_sink(MgsMmio* m, MgsFifoSink sink, void* user);
@@ -31190,7 +31613,7 @@ index 34a6992..07125eb 100644
  
  /* Where the video interface is scanning from, as a guest address, or 0 if
   * the game has not programmed it yet. */
-@@ -242,6 +254,7 @@ const uint8_t* mgs_mmio_vi_regs(const MgsMmio* m);
+@@ -242,6 +257,7 @@ const uint8_t* mgs_mmio_vi_regs(const MgsMmio* m);
  
  uint32_t mgs_mmio_cpu_fifo_base(const MgsMmio* m);
  uint32_t mgs_mmio_cpu_fifo_end(const MgsMmio* m);
@@ -31198,9 +31621,11 @@ index 34a6992..07125eb 100644
  uint32_t mgs_mmio_cpu_fifo_wrptr(const MgsMmio* m);
  void     mgs_mmio_set_cpu_fifo_wrptr(MgsMmio* m, uint32_t v);
  uint32_t mgs_mmio_gp_fifo_base(const MgsMmio* m);
-@@ -261,6 +274,7 @@ void     mgs_mmio_attach_aram(MgsMmio* m, GuestMemory* mem);
+@@ -260,7 +276,9 @@ void     mgs_mmio_attach_aram(MgsMmio* m, GuestMemory* mem);
+  * file is absent. Without this the slot reads empty, which is what the
   * hardware reports and what the game shows a notice about. */
  void     mgs_mmio_attach_card(MgsMmio* m, GuestMemory* mem, const char* path);
++void     mgs_mmio_attach_card_b(MgsMmio* m, const char* path);   /* FASE 200: slot B, after slot A */
  void     mgs_mmio_card_flush(MgsMmio* m);
 +int      mgs_mmio_card_autosave(MgsMmio* m);
  

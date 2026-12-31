@@ -47,6 +47,7 @@ using namespace lmnx::gfx;
 namespace lmnx::gfx {
 uint64_t envioActual();
 void esperarEnvio(uint64_t secuencia);
+bool envioTerminado(uint64_t secuencia);   /* FASE 197: nonblocking */
 void fijarInvalidacion(uint32_t alEnviar, uint32_t porDibujo);   /* Fase 17 */
 void fijarFase18(uint32_t banderas);   /* Fase 18: 1 desc_barrier, 2 desc_persist, 4 never_free (descriptor tables), 8 fix_desc_l2 (Fase 19) */
 void estadoFase18(uint64_t* seis);     /* Fase 18/19: six counters, see native_gfx.cpp g_estado18 */
@@ -192,7 +193,7 @@ bool f49_off(const char* env, const char* file)
     std::fclose(f);
     return true;
 }
-struct F49Cfg { bool read = false, rec_dedup = true, zc_merge = true, lock_chunk = true, async = true, zc_defer = true; } s_f49;
+struct F49Cfg { bool read = false, rec_dedup = true, zc_merge = true, lock_chunk = true, async = true, zc_defer = true, lazy_seq = true; } s_f49;
 struct F49Ctr { uint64_t rec_dedup = 0, zc_in = 0, zc_out = 0, lock_chunks = 0; } s_f49c;   /* s_lock held */
 void f49_cfg_read()
 {
@@ -203,6 +204,9 @@ void f49_cfg_read()
     s_f49.lock_chunk = !f49_off("MGS_NO_GPU_LOCK_CHUNK", "sdmc:/switch/MGSTTS/config/no_gpu_lock_chunk");
     s_f49.async      = !f49_off("MGS_NO_ASYNC_SUBMIT",   "sdmc:/switch/MGSTTS/config/no_async_submit");
     s_f49.zc_defer   = !f49_off("MGS_NO_ZC_DEFER",       "sdmc:/switch/MGSTTS/config/no_zc_defer");
+    s_f49.lazy_seq   = !f49_off("MGS_NO_LAZY_SEQ",       "sdmc:/switch/MGSTTS/config/no_lazy_seq");
+    std::fprintf(stderr, "[fase197] lazy-seq %s (no_lazy_seq): a ring / matrix segment boundary no longer waits for the submit worker\n",
+                 s_f49.lazy_seq ? "ON" : "off");
     std::fprintf(stderr, "[fase95] zc-defer %s (no_zc_defer): zero-copy cache clean once per GPU submit, not per batch\n",
                  s_f49.zc_defer ? "ON" : "off");
     std::fprintf(stderr, "[fase49] rec-dedup %s (no_gpuv_rec_dedup), zc-merge-eager %s (no_zc_merge_eager), lock-chunk %s "
@@ -214,7 +218,8 @@ void f49_cfg_read()
 /* The ring. */
 RefBuffer s_ring;
 uint8_t* s_ring_cpu = nullptr;
-std::array<uint64_t, kRingSegs> s_ring_seq{};
+struct SeqTok { uint64_t seq = 0, pkt = 0; };   /* FASE 197: pkt != 0 = the sequence after async packet number pkt, not read yet */
+std::array<SeqTok, kRingSegs> s_ring_seq{};
 unsigned s_ring_seg = 0;
 uint64_t s_ring_off = 0;
 
@@ -229,7 +234,7 @@ static_assert(kMtxEntryBytes == GPUV_XF_WORDS * 4u, "XF entry");
 static_assert(kMtxSegs * kMtxSegEntries <= 2048u, "entry index in bits 0-10 of a_idx");
 RefBuffer s_mtx;
 uint8_t* s_mtx_cpu = nullptr;
-std::array<uint64_t, kMtxSegs> s_mtx_seq{};
+std::array<SeqTok, kMtxSegs> s_mtx_seq{};
 unsigned s_mtx_seg = 0, s_mtx_off = 0, s_mtx_cur = 0;
 uint32_t s_mtx_gen = 0;
 bool s_mtx_have = false, s_mtx_failed = false;
@@ -684,6 +689,11 @@ struct AsyncQ {
     unsigned head = 0, tail = 0;               /* mu: next push / next pop (monotonic) */
     std::atomic<uint64_t> pushed{0}, done{0};  /* pushed: render thread (under mu); done: worker, release after ejecutar returned */
     std::atomic<uint64_t> n_drains{0}, n_full{0}, n_sync{0}, ns_worker{0}, ns_drain{0}, n_err{0};
+    /* FASE 197: seq_hist[k % kSeqHist] = the queue's sequence after async packet k (1-based), stored by the worker before
+     * `done` reaches k. fin = a sequence the GPU has finished (a lower bound), also from the worker. */
+    static constexpr unsigned kSeqHist = 1024;
+    std::atomic<uint64_t> seq_hist[kSeqHist]{};
+    std::atomic<uint64_t> fin{0}, n_tok{0}, n_skip{0}, n_block{0};
     Mutex mu{};
     CondVar cv_work{}, cv_done{};
     Thread thr{};
@@ -705,7 +715,7 @@ void async_worker(void*)
         mutexUnlock(&Q.mu);
         const uint64_t t0 = now_ns();
         try {
-            s_context->ejecutar(p);
+            s_context->ejecutar(std::move(p));   /* FASE 207: p is dropped right after */
             if (dbg().gpu_sync) esperarEnvio(envioActual());   /* Fase 16: config/dbg_gpu_sync, as the synchronous path */
         } catch (const std::exception& e) {
             Q.n_err.fetch_add(1, std::memory_order_relaxed);
@@ -715,6 +725,14 @@ void async_worker(void*)
             std::fprintf(stderr, "[async] ejecutar failed on the worker: unknown error\n");
         }
         p = Paquete{};
+        {   /* FASE 197: this thread is outside ejecutar, so the library mutex is free here */
+            const uint64_t k = Q.done.load(std::memory_order_relaxed) + 1u;
+            Q.seq_hist[k % AsyncQ::kSeqHist].store(envioActual(), std::memory_order_relaxed);
+            if (k > 12u) {
+                const uint64_t old = Q.seq_hist[(k - 12u) % AsyncQ::kSeqHist].load(std::memory_order_relaxed);
+                if (old > Q.fin.load(std::memory_order_relaxed) && envioTerminado(old)) Q.fin.store(old, std::memory_order_release);
+            }
+        }
         Q.ns_worker.fetch_add(now_ns() - t0, std::memory_order_relaxed);
         mutexLock(&Q.mu);
         ++Q.tail;
@@ -775,6 +793,36 @@ void async_stop()
 /* The synchronous queue users: everything but execute_pending's own packet goes through these. */
 uint64_t envio_now() { async_drain(); return envioActual(); }
 void envio_wait(uint64_t seq) { async_drain(); esperarEnvio(seq); }
+/* FASE 197: THE SEGMENT BOUNDARY WITHOUT THE DRAIN.
+ * ring_advance and the matrix segment advance only need the sequence "after everything pushed so far" to protect the
+ * segment, and they need it several segments later. Reading it at once meant waiting for the worker to finish the packet
+ * pushed a moment before (US containers, fase196: 488 waits and 329 ms of the render thread per 5 s, 237 of them matrix
+ * segments). The token keeps the packet number; the worker records the sequence when it gets there. The wait for the
+ * segment about to be reused is skipped when the worker has already seen that sequence finished; otherwise it is the
+ * same esperarEnvio as before (the library serializes it with ejecutar). config/no_lazy_seq = the old path. */
+SeqTok envio_token()
+{
+    AsyncQ& Q = s_aq;
+    if (Q.running && s_f49.lazy_seq) {
+        const uint64_t want = Q.pushed.load(std::memory_order_relaxed);
+        if (Q.done.load(std::memory_order_acquire) < want) { Q.n_tok.fetch_add(1, std::memory_order_relaxed); return SeqTok{0, want}; }
+    }
+    return SeqTok{envio_now(), 0};
+}
+void envio_wait_token(SeqTok& t)
+{
+    AsyncQ& Q = s_aq;
+    if (t.pkt) {
+        const uint64_t d = Q.done.load(std::memory_order_acquire);
+        if (d >= t.pkt && d - t.pkt < AsyncQ::kSeqHist - 16u) t.seq = Q.seq_hist[t.pkt % AsyncQ::kSeqHist].load(std::memory_order_relaxed);
+        else t.seq = envio_now();   /* not run yet, or too old for the history: the current sequence covers it */
+        t.pkt = 0;
+    }
+    if (!(Q.running && s_f49.lazy_seq)) { envio_wait(t.seq); return; }
+    if (t.seq <= Q.fin.load(std::memory_order_acquire)) { Q.n_skip.fetch_add(1, std::memory_order_relaxed); return; }
+    Q.n_block.fetch_add(1, std::memory_order_relaxed);
+    esperarEnvio(t.seq);
+}
 void zc_flush_deferred();
 void ejecutar_sync(const Paquete& pk) { zc_flush_deferred(); async_drain(); s_context->ejecutar(pk); }
 
@@ -800,7 +848,7 @@ void execute_pending()
     }
     if (!queued) {   /* opt-out, no worker, or the queue is full: today's synchronous path (behind everything queued) */
         if (Q.running) { async_drain(); Q.n_sync.fetch_add(1, std::memory_order_relaxed); }
-        s_context->ejecutar(s_pending);
+        s_context->ejecutar(std::move(s_pending));   /* FASE 207: reset below */
         if (dbg().gpu_sync) esperarEnvio(envioActual());   /* Fase 16: config/dbg_gpu_sync */
     }
     s_ns_submit += now_ns() - start; ++s_n_submit;
@@ -819,12 +867,12 @@ void execute_pending()
 void ring_advance()
 {
     execute_pending();
-    s_ring_seq[s_ring_seg] = envio_now();   /* Fase 49 B: drains the async worker first */
+    s_ring_seq[s_ring_seg] = envio_token();   /* FASE 197 (was envio_now: drained the async worker) */
     s_ring_seg = (s_ring_seg + 1) % kRingSegs;
     s_ring_off = 0;
     MGS_STEP("gpu ring_advance: esperarEnvio (waits for the GPU)");
     const uint64_t t0 = now_ns();
-    envio_wait(s_ring_seq[s_ring_seg]);
+    envio_wait_token(s_ring_seq[s_ring_seg]);
     s_ns_ring_wait += now_ns() - t0;
     va_segment_reused(s_ring_seg);   /* Fase 22: config/vtx_audit's deferred check; nothing when it is off */
 }
@@ -991,7 +1039,7 @@ bool ring_create()
     auto* cpu = static_cast<uint8_t*>(b->objeto->map(0, nullptr));
     if (!cpu) return false;
     s_ring = b; s_ring_cpu = cpu;
-    s_ring_seq.fill(0); s_ring_seg = 0; s_ring_off = 0;
+    s_ring_seq.fill(SeqTok{}); s_ring_seg = 0; s_ring_off = 0;
     return true;
 }
 
@@ -1013,7 +1061,7 @@ bool mtx_create()
         std::fprintf(stderr, "[gpuv] matrix ring: %s\n", e.what());
         return false;
     }
-    s_mtx_seq.fill(0); s_mtx_seg = 0; s_mtx_off = 0; s_mtx_cur = 0; s_mtx_gen = 0;
+    s_mtx_seq.fill(SeqTok{}); s_mtx_seg = 0; s_mtx_off = 0; s_mtx_cur = 0; s_mtx_gen = 0;
     s_mtx_have = false; s_xf_last_words = 0;
     return true;
 }
@@ -1469,6 +1517,7 @@ void main()
     float py = cw - (cy * H.vp0.y + H.vp0.w * cw) * H.vp1.w;
     float pz = (cz * H.vp1.x + H.vp1.y * cw) * (1.0 / 16777215.0);
     if (cw > 0.0) pz = min(pz, cw);   /* far clamp as the CPU path (raster.c:3515); not behind the eye */
+    if (H.vp1.x > H.vp1.y && cw > 0.0 && cz + cw >= 0.0) pz = max(pz, 0.0);   /* FASE 203: depth slice, held at 0 as the CPU path; GX near plane kept */
     gl_Position = vec4(px, py, pz, cw);
     v_colour = a_c0;
     v_colour1 = a_c1;
@@ -1885,6 +1934,7 @@ void main()
     float py = cw - (cy * H.vp0.y + H.vp0.w * cw) * H.vp1.w;
     float pz = (cz * H.vp1.x + H.vp1.y * cw) * (1.0 / 16777215.0);
     if (cw > 0.0) pz = min(pz, cw);   /* far clamp as the CPU path (raster.c:3515); not behind the eye */
+    if (H.vp1.x > H.vp1.y && cw > 0.0 && cz + cw >= 0.0) pz = max(pz, 0.0);   /* FASE 203: depth slice, held at 0 as the CPU path; GX near plane kept */
     gl_Position = vec4(px, py, pz, cw);
     v_zw = vec3(pz, cw, cz + cw);
     v_q = vec4(1.0);
@@ -3752,6 +3802,7 @@ int draw_keyed(const MgsGpuVertex* vertices, unsigned count,
             open->comandos.emplace_back(std::move(draw));
         } else {
             Paso pass{};
+            pass.comandos.reserve(kSubmitEvery / 2);   /* FASE 207: ~1 KB each, no 1-2-4-8-16 regrowth */
             pass.colores.push_back(s_colour);
             pass.profundidad = s_depth;
             if (!full && sc[2] > sc[0] && sc[3] > sc[1]) {
@@ -3795,12 +3846,12 @@ uint32_t gpuv_mtx_entry(const uint32_t* img, unsigned words, uint32_t gen)
         if (s_gv_open) ++s_gv.fl_mtx;
         mgs_gpu_batch_flush();
         execute_pending();
-        s_mtx_seq[s_mtx_seg] = envio_now();   /* Fase 49 B: drains the async worker first */
+        s_mtx_seq[s_mtx_seg] = envio_token();   /* FASE 197 (was envio_now: drained the async worker) */
         s_mtx_seg = (s_mtx_seg + 1) % kMtxSegs;
         s_mtx_off = 0;
         MGS_STEP("gpu gpuv_mtx_entry: esperarEnvio (waits for the GPU)");
         const uint64_t t0 = now_ns();
-        envio_wait(s_mtx_seq[s_mtx_seg]);
+        envio_wait_token(s_mtx_seq[s_mtx_seg]);
         s_gv.mtx_wait_ns += now_ns() - t0;
     }
     const unsigned e = s_mtx_seg * kMtxSegEntries + s_mtx_off++;
@@ -3982,6 +4033,7 @@ int draw_gpuv()
         if (!(open && open->colores.size() == 1 && open->colores[0] == s_colour &&
               open->profundidad == s_depth)) {
             Paso pass{};
+            pass.comandos.reserve(kSubmitEvery / 2);   /* FASE 207: ~1 KB each, no 1-2-4-8-16 regrowth */
             pass.colores.push_back(s_colour);
             pass.profundidad = s_depth;
             s_pending.operaciones.emplace_back(std::move(pass));
@@ -5246,6 +5298,7 @@ void mgs_gpu_f49_stats(uint64_t* o)
     o[3] = s_aq.pushed.load(); o[4] = s_aq.done.load(); o[5] = s_aq.n_drains.load(); o[6] = s_aq.n_full.load();
     o[7] = s_aq.n_sync.load(); o[8] = s_aq.ns_worker.load(); o[9] = s_aq.ns_drain.load();
     o[10] = s_f49c.lock_chunks; o[11] = s_aq.n_err.load();
+    o[13] = s_aq.n_tok.load(); o[14] = s_aq.n_skip.load(); o[15] = s_aq.n_block.load();   /* FASE 197 */
     o[12] = (s_f49.rec_dedup ? 1u : 0u) | (s_f49.zc_merge ? 2u : 0u) | (s_f49.lock_chunk ? 4u : 0u) | (s_aq.running ? 8u : 0u);
 }
 
@@ -7052,7 +7105,9 @@ extern "C" void mgs_gpu_set_upscaler(int mode, int sharp)
     mode = mode < 0 ? 0 : mode > 4 ? 4 : mode;
     sharp = sharp < 0 ? 0 : sharp > 100 ? 100 : sharp;
     const int inner = kInner[mode];
-    if (s_up_mode.exchange(inner) != inner || s_up_sharp.exchange(sharp) != sharp)
+    const bool mode_changed = s_up_mode.exchange(inner) != inner;      /* FASE 201: both stored (the || skipped the sharpness) */
+    const bool sharp_changed = s_up_sharp.exchange(sharp) != sharp;
+    if (mode_changed || sharp_changed)
         std::fprintf(stderr, "[upscaler] %s, sharpness %d\n", kName[mode], sharp);
 }
 

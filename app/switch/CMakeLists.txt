@@ -140,7 +140,14 @@ add_library(mgs_runtime_switch STATIC
   ${CMAKE_CURRENT_LIST_DIR}/apm_nx.cpp     # 15/12: official GPU boost (apm 460.8) + clkrst helpers, from the SDK's switch_apm.cpp
   ${CMAKE_CURRENT_LIST_DIR}/mgs_painel.cpp   # Fase 117: CPU-drawn menu panel (LP3 look), console font via pl + stb_truetype
   ${CMAKE_CURRENT_LIST_DIR}/mgs_saltynx.cpp   # Fase 122: SaltyNX block for Status Monitor (FPS/RES), from the Wolverine port
+  ${CMAKE_CURRENT_LIST_DIR}/mgs_update.cpp   # Fase 198: auto updater at start (from the LP2-nx one)
   ${CMAKE_CURRENT_LIST_DIR}/menu_nx.cpp)   # PORT MENU (22/11/2026), see menu_nx.h
+# Fase 198: mgs_build_stamp.h (MGS_BUILD_UNIX) is rewritten at every build.
+add_custom_target(mgs_build_stamp ALL
+  COMMAND ${CMAKE_COMMAND} "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/mgs_build_stamp.h" -P "${CMAKE_CURRENT_LIST_DIR}/build_stamp.cmake"
+  BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/mgs_build_stamp.h")
+add_dependencies(mgs_runtime_switch mgs_build_stamp)
+target_include_directories(mgs_runtime_switch PRIVATE "${DEVKITPRO}/portlibs/switch/include")
 target_include_directories(mgs_runtime_switch PUBLIC ${PORT}/runtime ${PORT}/runtime/os "${DEVKITPRO}/libnx/include")
 target_include_directories(mgs_runtime_switch PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}"
@@ -199,6 +206,7 @@ add_library(mgs_game_switch INTERFACE)
 target_link_libraries(mgs_game_switch INTERFACE
   -Wl,--whole-archive mgs_dol_arm64 mgs_rel_arm64 -Wl,--no-whole-archive
   mgs_cpu_arm64 mgs_runtime_switch
+  "${DEVKITPRO}/portlibs/switch/lib/libcurl.a" "${DEVKITPRO}/portlibs/switch/lib/libz.a"   # Fase 198: auto updater (TLS is libnx's)
   "${DEVKITPRO}/libnx/lib/libnx.a" m)
 
 # Desktop host orchestration reuses the same translated modules. Its small

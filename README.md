@@ -27,6 +27,11 @@ The European version was played from start to finish on a real Switch. The US ve
 4. Copy the generated `switch` folder to the SD card too, merging it with the first one.
 5. Start the game in application mode (hold `R` while opening a game to get the Homebrew Menu, or use a forwarder). Applet mode does not have enough memory.
 
+## Memory cards and auto update
+
+- The game sees two virtual memory cards, slot A and slot B, kept in the `saves` folder on the SD card.
+- When the game is opened with internet, it looks for a new version and asks before installing it. It can be turned off in the menu (**Auto update**).
+
 ## Moving your saves between the two versions
 
 The European and the US version keep separate saves, in different formats. To continue your game on the other version, use the save converter (Windows): `mgstts-nx-save-converter-v1.0.0.zip`.
