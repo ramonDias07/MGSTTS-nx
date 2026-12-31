@@ -57,6 +57,17 @@ It works in both directions. The play time is kept.
 
 Every button can be changed in the menu, tab CONTROLS.
 
+### Mini video window
+
+Some scenes open a small video window during gameplay. It is set to **GIF** by default. To change it, open the port menu (`+` and `−` together), tab **GRAPHICS**, **Mini video window**:
+
+- **GIF** (default): records a short clip when the window opens and plays it in a loop. It is the lightest way to keep the window.
+- **LOW**: draws the window 1 frame in 6 and repeats it.
+- **ON**: the window as in the original game. It draws the scene a second time every frame, so it is slow.
+- **OFF**: hides the window.
+
+The change applies at once.
+
 ### Psycho Mantis fight: use controller port 4 (small spoiler)
 
 In the Psycho Mantis fight you need to change the controller port, as on the GameCube. Here you do it in the port menu: press `+` and `−` together, tab **SETTINGS**, and set **Controller port** to **4**. Set it back to **1** after the fight.
