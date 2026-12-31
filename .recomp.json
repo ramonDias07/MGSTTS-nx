@@ -1,0 +1,13 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Metal Gear Solid: The Twin Snakes",
+  "wikidata": "Q2480047",
+  "system": "GameCube",
+  "type": "recomp",
+  "project": "MGSTTS-nx",
+  "status": "released",
+  "targets": [
+    "Switch"
+  ],
+  "toolchain": "DolRecomp"
+}
