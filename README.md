@@ -26,7 +26,7 @@ The European version was played from start to finish on a real Switch. The US ve
 
 ## Install
 
-1. Copy the `switch` folder from `mgstts-nx-v1.0.0.zip` to the root of your SD card. It has both versions; use `MGSTTS` (European, **recommended**) and delete the folder of the one you don't use (`MGSTTS-USA` = US).
+1. Download the zip of your version: `mgstts-nx-v1.0.0-EUROPE-PAL-recommended.zip` (European, **recommended**) or `mgstts-nx-v1.0.0-USA.zip` (US). Copy the `switch` folder from it to the root of your SD card.
 2. On a Windows PC, run `MGSTTS-Setup.exe` from `mgstts-nx-installer-v1.0.0.zip` and choose your own disc 1 and disc 2 images (ISO/GCM, RVZ, NKit or CISO; not zipped). It finds out by itself whether they are European (`GGSPA4`) or US (`GGSEA4`).
 3. Wait for **"DONE! You can close this window."** A bar shows the step, the percentage and the time. It took about 1 minute on our PC.
 4. Copy the generated `switch` folder to the SD card too, merging it with the first one.
