@@ -2,13 +2,18 @@
 
 Unofficial Nintendo Switch homebrew port of **Metal Gear Solid: The Twin Snakes** (GameCube), European (`GGSPA4`) and US (`GGSEA4`) versions.
 
+> **Which version should I use? The European (PAL) one.** It is the version I played from start to finish and tuned, and it slows down less often in heavy scenes. The US version works too, but its slowdowns are bigger and it has been tested much less. Each version needs your own discs of the same region.
+>
+> - European (PAL), **recommended**: folder `MGSTTS`, file `MGSTTS.nro`
+> - US: folder `MGSTTS-USA`, file `MGSTTS-USA.nro`
+
 It is not an emulator. DolRecomp statically recompiles the game's PowerPC code to ARM64, the msg-twinsnakes-recomp runtime replaces the GameCube SDK, and everything is drawn natively with Deko3D.
 
 **[Download the latest release](https://github.com/ramonDias07/MGSTTS-nx/releases/latest)** · [Issues](https://github.com/ramonDias07/MGSTTS-nx/issues) · [Build guide](docs/build.md)
 
 | | |
 | --- | --- |
-| ![Title screen](docs/screenshots/title.jpg) | ![Snake at the dock](docs/screenshots/dock.jpg) |
+| ![Title screen](docs/screenshots/title.jpg) | ![Snake by the containers, European version](docs/screenshots/containers.jpg) |
 | ![Tank hangar](docs/screenshots/hangar.jpg) | ![Snake reflected in a mirror](docs/screenshots/mirror.jpg) |
 
 ![The port menu](docs/screenshots/menu.jpg)
@@ -21,7 +26,7 @@ The European version was played from start to finish on a real Switch. The US ve
 
 ## Install
 
-1. Copy the `switch` folder from `mgstts-nx-v1.0.0.zip` to the root of your SD card. It has both versions; you can delete the folder of the one you don't use (`MGSTTS` = European, `MGSTTS-USA` = US).
+1. Copy the `switch` folder from `mgstts-nx-v1.0.0.zip` to the root of your SD card. It has both versions; use `MGSTTS` (European, **recommended**) and delete the folder of the one you don't use (`MGSTTS-USA` = US).
 2. On a Windows PC, run `MGSTTS-Setup.exe` from `mgstts-nx-installer-v1.0.0.zip` and choose your own disc 1 and disc 2 images (ISO/GCM, RVZ, NKit or CISO; not zipped). It finds out by itself whether they are European (`GGSPA4`) or US (`GGSEA4`).
 3. Wait for **"DONE! You can close this window."** A bar shows the step, the percentage and the time. It took about 1 minute on our PC.
 4. Copy the generated `switch` folder to the SD card too, merging it with the first one.
